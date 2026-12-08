@@ -43,7 +43,15 @@ std::string DefaultAudioEndpointId(EDataFlow flow) {
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
-FlutterWindow::~FlutterWindow() {}
+FlutterWindow::~FlutterWindow() {
+  // 退出走 windowManager.destroy()（PostQuitMessage）时窗口还在，OnDestroy 没跑，
+  // 控制器要到这里才拆。不能交给成员析构：unique_ptr 析构时指针还没清空，拆 Flutter
+  // 子窗口发给顶层窗口的 WM_PARENTNOTIFY 会进 MessageHandler，拿着拆了一半的
+  // 控制器调 HandleTopLevelWindowProc，引擎里 view_ 已经是空的，读 0x10 崩溃
+  // （flutter_windows.dll+0x1e220，0xc000041d）。赋 nullptr 会先清空再析构。
+  desktop_channel_ = nullptr;
+  flutter_controller_ = nullptr;
+}
 
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
@@ -140,7 +148,9 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_FONTCHANGE:
-      flutter_controller_->engine()->ReloadSystemFonts();
+      if (flutter_controller_) {
+        flutter_controller_->engine()->ReloadSystemFonts();
+      }
       break;
   }
 
