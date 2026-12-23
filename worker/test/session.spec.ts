@@ -339,6 +339,43 @@ describe("session relay", () => {
     b.close();
   });
 
+  it("rebuilds its queue index after hibernation, on connections that stayed open", async () => {
+    const id = randomId();
+    const stub = stubOf(id);
+    // 休眠只丢内存，连接和存储都在
+    const hibernate = () =>
+      runInDurableObject(stub, (instance) => {
+        (instance as unknown as { queues: Map<string, unknown> }).queues.clear();
+      });
+    const a = await session(id, "a");
+    const b = await session(id, "b");
+    await b.next();
+    a.send({ type: "msg", id: "m1", payload: "x" });
+    a.send({ type: "msg", id: "m2", payload: "x" });
+    await b.nextData();
+    await b.nextData();
+    await a.drain();
+
+    await hibernate();
+    a.send({ type: "msg", id: "m1", payload: "x" }); // 重发，不能再入队
+    expect(await a.nextData()).toEqual({ type: "stored", id: "m1" });
+    await b.expectNothingPending();
+
+    await hibernate();
+    b.send({ type: "ack", id: "m1" });
+    expect(await a.nextData()).toEqual({ type: "delivered", id: "m1" });
+
+    await hibernate();
+    a.send({ type: "msg", id: "m3", payload: "x" }); // 接着编号，不能覆盖 m2
+    expect(await a.nextData()).toEqual({ type: "stored", id: "m3" });
+    const again = await session(id, "b");
+    expect(await again.next()).toMatchObject({ type: "welcome" });
+    expect(await again.next()).toMatchObject({ type: "msg", id: "m2" });
+    expect(await again.next()).toMatchObject({ type: "msg", id: "m3" });
+    a.close();
+    again.close();
+  });
+
   it("removes more expired messages than one storage call can delete", async () => {
     const id = randomId();
     const stub = stubOf(id);
