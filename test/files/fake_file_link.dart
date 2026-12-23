@@ -134,6 +134,7 @@ class FakeFileLink implements FileDirectLink {
   @override
   Future<void> sendText(String text) async {
     if (closed) throw StateError('已关闭');
+    if (!_connected) throw StateError('数据通道没有打开');
     texts.add(text);
     await _deliver(FileLinkMessage.text(rewriteText?.call(text) ?? text));
   }

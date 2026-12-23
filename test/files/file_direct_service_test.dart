@@ -53,12 +53,13 @@ void main() {
 
   FileDirectService makeService(
     PipeTransport transport,
-    FakeFileLink Function() create,
-  ) => FileDirectService(
+    FakeFileLink Function() create, {
+    Duration connectTimeout = const Duration(milliseconds: 200),
+  }) => FileDirectService(
     transport: transport,
     createLink: create,
     offerTimeout: const Duration(milliseconds: 200),
-    connectTimeout: const Duration(milliseconds: 200),
+    connectTimeout: connectTimeout,
     progressTimeout: const Duration(seconds: 2),
   );
 
@@ -377,6 +378,17 @@ void main() {
 
   test('一直没连上：双方都是 no-direct，可以改走中转', () async {
     links.autoConnect = false;
+    await expectBothFail('no-direct');
+  });
+
+  test('没连上时一方先超时：另一方也是 no-direct，不是 network', () async {
+    links.autoConnect = false;
+    await alice.dispose();
+    alice = makeService(
+      hub.alice,
+      () => links.alice,
+      connectTimeout: const Duration(seconds: 5),
+    );
     await expectBothFail('no-direct');
   });
 
