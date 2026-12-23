@@ -148,6 +148,8 @@ alarm 在 `expiresAt` 触发：用 `4002`（`expired`）关闭所有连接，删
 {"ok":true,"iceServers":[{"urls":["stun:…"]},{"urls":["turn:…","turns:…"],"username":"…","credential":"…"}]}
 ```
 
+客户端（`lib/session/rtc_config.dart`）从 `urls` 里只取两个地址，各自单独成一项：第一个 UDP 的 `turn:`，和最后一个非 UDP 的地址（给禁了 UDP 的网络）。原因是桌面端 flutter_webrtc 对一个服务器只用最后一个地址，整组交给它就只会走 TLS。
+
 - Worker 用两个 secret（`TURN_KEY_ID`、`TURN_KEY_API_TOKEN`）向 Cloudflare 换凭据，有效期 4 小时；长期密钥不下发。
 - 没配置 secret 时返回 501 `turn-not-configured`；上游失败返回 502。客户端拿不到凭据就只用 STUN。
 - 响应不缓存，Worker 不记录请求和凭据。

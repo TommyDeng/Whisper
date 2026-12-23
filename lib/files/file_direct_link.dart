@@ -68,20 +68,14 @@ abstract class FileDirectLink {
   Future<void> close();
 }
 
-/// 插件底层固定留了这么多个 ICE 服务器的位置，多写会越界。
-const int _iceServerSlots = 8;
-
 /// 只含 STUN、不含 TURN 的 PeerConnection 配置。文件不得走 TURN。
 ///
-/// 桌面端插件（flutter_webrtc 1.6.3）所有连接共用一份配置，新配置只覆盖写到的项：
-/// 上次通话留下的 TURN 服务器和 `iceTransportPolicy` 会混进来。所以每一项都明确写上，
-/// 用不到的服务器位置填空地址，底层会跳过空地址。
+/// 桌面端插件会把上次通话的 TURN 服务器和 `iceTransportPolicy` 留给之后的连接，
+/// 所以每一项都明确写上，见 [fillIceServerSlots]。
 Map<String, dynamic> buildFilePeerConnectionConfig() => {
-  'iceServers': [
-    {'urls': defaultStunUrl, 'username': '', 'credential': ''},
-    for (var i = 1; i < _iceServerSlots; i++)
-      {'urls': '', 'username': '', 'credential': ''},
-  ],
+  'iceServers': fillIceServerSlots([
+    {'urls': defaultStunUrl},
+  ]),
   'iceTransportPolicy': 'all',
   'sdpSemantics': 'unified-plan',
   'bundlePolicy': 'max-bundle',
