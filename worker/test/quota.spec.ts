@@ -8,7 +8,7 @@ import {
   DAILY_UPLOAD_BYTES,
   MIN_UPLOAD_CHARGE_BYTES,
 } from "../src/relay_limits";
-import { connect, randomId, request } from "./helpers";
+import { connect, randomId, registeredSession, request } from "./helpers";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -55,7 +55,7 @@ describe("每日上限", () => {
   });
 
   it("TURN 凭据到上限：429 daily-quota-exceeded", async () => {
-    const id = randomId();
+    const id = await registeredSession();
     const client = await connect(`/session/${id}?peer=a`);
     await client.next();
     await setUsage({ turn: DAILY_TURN_CREDENTIALS });
@@ -67,7 +67,7 @@ describe("每日上限", () => {
   });
 
   it("上传到上限：413，不写入，也不占会话额度；重复的块退回占用", async () => {
-    const session = randomId();
+    const session = await registeredSession();
     const headers = { authorization: `Whisper ${session} a` };
     const put = (fileId: string) =>
       exports.default.fetch(`http://example.com/file/${fileId}/0`, {

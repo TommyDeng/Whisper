@@ -7,6 +7,7 @@ import {
   MAX_PAIR_PAYLOAD_CHARS,
   RATE_LIMIT_MAX_FRAMES,
   RATE_LIMIT_WINDOW_MS,
+  RELAY_ID,
 } from "./relay_limits";
 
 type Role = "inviter" | "joiner";
@@ -98,6 +99,9 @@ export class InviteDO extends DurableObject<Env> {
       return new Response("expected websocket", { status: 426 });
     }
 
+    // 要问别的 DO，所以放在读自己的存储之前：读完到写入之间不能插进别的请求。
+    const mayInvite = role === "inviter" && (await this.mayInvite(url.searchParams.get("member")));
+
     const now = Date.now();
     let stored = await this.ctx.storage.get<InviteRecord>(INVITE_STORAGE_KEY);
     let expired = false;
@@ -123,6 +127,9 @@ export class InviteDO extends DurableObject<Env> {
       if (!(now < expiresAt && expiresAt <= now + INVITE_MAX_TTL_MS + INVITE_CLOCK_SKEW_MS)) {
         return Response.json({ ok: false, error: "bad-expiry" }, { status: 400 });
       }
+      if (!mayInvite) {
+        return Response.json({ ok: false, error: "members-only" }, { status: 403 });
+      }
       stored = { inviterKey: key, expiresAt, state: "open" };
       await this.ctx.storage.put(INVITE_STORAGE_KEY, stored);
       await this.ctx.storage.setAlarm(expiresAt);
@@ -139,6 +146,18 @@ export class InviteDO extends DurableObject<Env> {
     }
 
     return this.acceptConnection(role, key, stored);
+  }
+
+  /** 只有成员能发邀请：拿得出一个登记过的会话 ID 就算成员。不保存是哪个会话。 */
+  private async mayInvite(member: string | null): Promise<boolean> {
+    // 类型是按 wrangler.jsonc 里的字面值生成的，所以要转一下才能比较。
+    if ((this.env.OPEN_INVITES as string) === "1") return true;
+    if (member === null || !RELAY_ID.test(member)) return false;
+    return this.session(member).isRegistered();
+  }
+
+  private session(sessionId: string) {
+    return this.env.SESSIONS.get(this.env.SESSIONS.idFromName(sessionId));
   }
 
   async alarm(): Promise<void> {
@@ -190,7 +209,7 @@ export class InviteDO extends DurableObject<Env> {
     const attachment = attachmentOf(ws);
     if (!attachment) return;
     const { role, key } = attachment;
-    const stored = await this.ctx.storage.get<InviteRecord>(INVITE_STORAGE_KEY);
+    let stored = await this.ctx.storage.get<InviteRecord>(INVITE_STORAGE_KEY);
     if (!stored) return;
 
     if (type === "pair-request") {
@@ -252,6 +271,31 @@ export class InviteDO extends DurableObject<Env> {
       if (typeof accepted !== "boolean") {
         sendJson(ws, { type: "error", error: "bad-accepted" });
         return;
+      }
+      if (accepted) {
+        const sessionId = record.sessionId;
+        if (typeof sessionId !== "string" || !RELAY_ID.test(sessionId)) {
+          sendJson(ws, { type: "error", error: "bad-session-id" });
+          return;
+        }
+        // 先登记再告诉加入者，免得对方拿到会话 ID 却连不上。
+        try {
+          await this.session(sessionId).register();
+        } catch {
+          // 没登记成：状态不变，断开后邀请人会重连并重发应答。
+          try {
+            ws.close(1011, "retry");
+          } catch {
+            // The socket may already be closing.
+          }
+          return;
+        }
+        // 等登记的时候可能已经处理了另一帧应答或过期，重新读一遍。
+        stored = await this.ctx.storage.get<InviteRecord>(INVITE_STORAGE_KEY);
+        if (!stored || stored.state !== "requested") {
+          sendJson(ws, { type: "error", error: "bad-state" });
+          return;
+        }
       }
       stored.response = { accepted, payload };
       stored.state = "responded";

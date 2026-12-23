@@ -1,10 +1,17 @@
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
 
 export type Frame = Record<string, unknown>;
 
 /** 22 个 URL 安全字符，满足 RELAY_ID / INVITE_KEY。 */
 export function randomId(): string {
   return crypto.randomUUID().replaceAll("-", "").slice(0, 22);
+}
+
+/** 一个登记过的会话 ID；没登记的中继不给用。 */
+export async function registeredSession(): Promise<string> {
+  const id = randomId();
+  await env.SESSIONS.get(env.SESSIONS.idFromName(id)).register();
+  return id;
 }
 
 /** 测试用 WebSocket 客户端：收到的帧先进缓冲，不会因为没来得及监听而丢。 */

@@ -21,6 +21,8 @@
     ]
   },
   // 文件中转的密文分块（docs/file-relay.md）。存储桶在部署前另行创建。
+  // 平时只有成员能发邀请。所有人都没有联系人、谁也邀请不了谁时，临时改成 "1" 部署一次。
+  "vars": { "OPEN_INVITES": "0" },
   "r2_buckets": [{ "binding": "FILES", "bucket_name": "whisper-files" }],
   // 按来源地址限速（每个 Cloudflare 节点各自计数）。约定见 docs/relay-protocol.md 的“防滥用”。
   "ratelimits": [

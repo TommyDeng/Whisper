@@ -37,6 +37,7 @@ const PEERS: readonly Peer[] = ["a", "b"];
 const COUNTER_PREFIX = "seq:";
 const QUEUE_PREFIX = "q:";
 const FILE_USAGE_KEY = "file-usage";
+const REGISTERED_KEY = "registered";
 
 type FileQuotaState = {
   files: Record<string, { bytes: number; updatedAt: number }>;
@@ -122,6 +123,7 @@ function allowFrame(ws: WebSocket): boolean {
 export class SessionDO extends DurableObject<Env> {
   // 只为省掉每帧扫一遍存储：休眠或重启后就没了，用到时从存储重建。
   private readonly queues = new Map<Peer, QueueIndex>();
+  private registered = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -129,6 +131,24 @@ export class SessionDO extends DurableObject<Env> {
     ctx.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'),
     );
+  }
+
+  /** 会话是否登记过。没登记的不给用任何功能，见 docs/relay-protocol.md 的“防滥用”。 */
+  async isRegistered(): Promise<boolean> {
+    if (this.registered) return true;
+    // 登记制之前就在用的会话没有标记，但只要存过消息就有序号，一样算登记过。
+    const found = await this.ctx.storage.get([
+      REGISTERED_KEY,
+      ...PEERS.map((peer) => `${COUNTER_PREFIX}${peer}`),
+    ]);
+    this.registered = found.size > 0;
+    return this.registered;
+  }
+
+  /** 登记这个会话。只由 InviteDO 在邀请人批准配对时调用。 */
+  async register(): Promise<void> {
+    await this.ctx.storage.put(REGISTERED_KEY, true);
+    this.registered = true;
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -146,6 +166,9 @@ export class SessionDO extends DurableObject<Env> {
     }
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("expected websocket", { status: 426 });
+    }
+    if (!(await this.isRegistered())) {
+      return Response.json({ ok: false, error: "not-registered" }, { status: 403 });
     }
     const peer: Peer = peerParam;
 
