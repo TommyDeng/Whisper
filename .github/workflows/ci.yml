@@ -119,10 +119,19 @@ jobs:
       - run: flutter pub get
       - run: flutter build windows --release
       - name: Pack portable zip
-        shell: bash
+        shell: pwsh
         run: |
-          mkdir -p dist
-          tar -C build/windows/x64/runner/Release -a -cf "dist/Whisper-${VERSION}-windows-x64.zip" .
+          # 不能用 Git Bash 的 tar：GNU tar 不认 .zip 后缀，打出来的是 tar，资源管理器打不开。
+          $release = "build/windows/x64/runner/Release"
+          $zip = "dist/Whisper-$env:VERSION-windows-x64.zip"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "$release/*" -DestinationPath $zip
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip).Path)
+          $packed = @($archive.Entries | Where-Object Name).Count
+          $archive.Dispose()
+          $expected = @(Get-ChildItem $release -Recurse -File -Force).Count
+          if ($packed -ne $expected) { throw "zip 里有 $packed 个文件，应为 $expected 个" }
       - name: Build Inno Setup installer
         shell: pwsh
         run: |
