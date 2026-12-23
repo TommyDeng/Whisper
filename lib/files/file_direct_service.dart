@@ -520,7 +520,12 @@ class FileDirectService {
             if (!live.connected.isCompleted) live.connected.complete();
           case FileLinkState.failed:
           case FileLinkState.closed:
-            live.fail(const FileTransferException('network'));
+            // 从没连上过就是没有直连，可以改走中转；连上后断开才是网络出错
+            live.fail(
+              FileTransferException(
+                live.connected.isCompleted ? 'network' : 'no-direct',
+              ),
+            );
         }
       }),
     );
@@ -649,7 +654,7 @@ class FileDirectService {
       return;
     }
     live.lastAcked = startAt - 1;
-    // 提前加密后面几块，不让网络等加密
+    // 提前加密下一块，不让网络等加密
     final sealing = <int, Future<Uint8List>>{};
     try {
       for (var index = startAt; index < count; index++) {
@@ -657,7 +662,7 @@ class FileDirectService {
         _throwIfStopped(live);
         final current = await file.length();
         if (current != offer.size) throw const FileTransferException('changed');
-        final ahead = min(index + FileDirectProtocol.window, count);
+        final ahead = min(index + FileDirectProtocol.sealAhead, count);
         for (var i = index; i < ahead; i++) {
           sealing[i] ??= FileCipher.sealChunk(file, offer.keys, i)..ignore();
         }
@@ -666,7 +671,9 @@ class FileDirectService {
         for (final fragment in FileDirectProtocol.fragments(index, sealed)) {
           _throwIfStopped(live);
           if (await live.link!.bufferedAmount() >= FileDirectProtocol.highWater) {
-            await live.link!.waitForDrain();
+            // 取消、断线或太久没有进度时不再等
+            await Future.any([live.link!.waitForDrain(), live.aborted.future]);
+            _throwIfStopped(live);
           }
           await live.link!.sendBinary(fragment);
         }
@@ -729,7 +736,7 @@ class FileDirectService {
   void _armConnectTimer(_Live live) {
     live.connectTimer?.cancel();
     live.connectTimer = Timer(connectTimeout, () {
-      live.fail(const FileTransferException('network'));
+      live.fail(const FileTransferException('no-direct'));
     });
   }
 

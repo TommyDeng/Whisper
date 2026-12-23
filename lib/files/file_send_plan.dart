@@ -8,7 +8,7 @@ enum FileSendAction {
   /// 双方在线：先走 WebRTC 数据通道，文件不经服务器。
   direct,
 
-  /// 对方离线，或直连失败（只通了中继）：弹窗确认后再走 R2 中转。
+  /// 对方离线，或没能建立直连：弹窗确认后再走 R2 中转。
   relayConfirm,
 
   /// 无法直传，且超过 100 MiB 中转上限，不能发。
@@ -30,7 +30,7 @@ class FileSendPlan {
 }
 
 /// 直传失败后，只有这两种情况才考虑改走中转：
-/// 对方不在线，或 ICE 只通了中继（`no-direct`）。
+/// 对方不在线，或两台电脑没能建立直连（`no-direct`）。
 /// 拒接、占线、超时、传到一半断网等不自动改走中转。
 bool canFallbackToRelay(String? directFailure) =>
     directFailure == 'offline' || directFailure == 'no-direct';

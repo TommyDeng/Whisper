@@ -37,7 +37,7 @@ String fileTransferErrorText(String? code) {
     'too-large' => '文件太大，不能超过 100 MB。',
     'too-large-direct' => '文件太大，不能超过 100 GB。',
     'offline' => '对方不在线，无法点对点直传。',
-    'no-direct' => '当前没有点对点直连（只通了中继），文件不能经过语音中继传输。',
+    'no-direct' => '两台电脑之间没能建立直连，文件无法直传。',
     'busy' => '对方正忙，请稍后再试。',
     'declined' => '对方拒绝了这次文件传输。',
     'timeout' => '对方没有接受这次传输。',

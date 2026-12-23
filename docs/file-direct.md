@@ -2,7 +2,7 @@
 
 双方同时在线时，文件一律经 WebRTC 数据通道点对点传输，不经服务器转发或存放。单文件上限 100 GiB。端到端加密复用 `FileCipher` 的分块加密；信令复用会话中继上的加密临时消息（和通话信令同一条通道，但类型不同，互不影响）。
 
-对方离线，或直连失败（例如 ICE 只通了中继，失败原因 `no-direct`）时，才考虑走 `docs/file-relay.md` 的 R2 中转：不超过 100 MiB 须先弹出确认（加密后上传、最多保留 7 天），用户确认后才上传；取消则不发送。超过 100 MiB 不能中转，只说明原因，不提供中转选项。决策逻辑见 `lib/files/file_send_plan.dart`（`planFileSend`）。拒接、占线、超时、传到一半断网等其它直传失败不自动改走中转。
+对方离线，或没能建立直连（失败原因 `no-direct`）时，才考虑走 `docs/file-relay.md` 的 R2 中转：不超过 100 MiB 须先弹出确认（加密后上传、最多保留 7 天），用户确认后才上传；取消则不发送。超过 100 MiB 不能中转，只说明原因，不提供中转选项。决策逻辑见 `lib/files/file_send_plan.dart`（`planFileSend`）。拒接、占线、超时、传到一半断网等其它直传失败不自动改走中转。
 
 ## 何时走直传
 
@@ -14,7 +14,7 @@
 | size > 100 GiB | 拒绝，失败原因 `too-large-direct` |
 
 - 直传时双方必须同时在线。对方不在线、或自己没连上中继：失败原因 `offline`；若不超过 100 MiB，界面再询问是否改走中转。
-- **文件数据永不经 TURN 传输**。PeerConnection 只配置 STUN，不加入 TURN 服务器，也不使用 `iceTransportPolicy: relay`。连接建立后检查选中的 ICE 候选对：任一侧是 `relay` 则立即结束，失败原因 `no-direct`，已发出的数据通道消息视为无效。传输中若路径变成 relay，同样以 `no-direct` 结束，绝不把剩余数据改走 TURN；不超过 100 MiB 时由界面询问是否改走 R2。
+- **文件数据永不经 TURN 传输**。PeerConnection 只配置 STUN，不加入 TURN 服务器，也不使用 `iceTransportPolicy: relay`。桌面端插件的所有连接共用一份配置，新配置只覆盖写到的项，所以文件的配置要把 8 个服务器位置全部写满（空地址会被跳过）并写明 `iceTransportPolicy: all`，否则上次通话的 TURN 会混进来。连接建立后检查选中的 ICE 候选对：任一侧是 `relay` 则立即结束，失败原因 `no-direct`，已发出的数据通道消息视为无效。传输中若路径变成 relay，同样以 `no-direct` 结束，绝不把剩余数据改走 TURN；不超过 100 MiB 时由界面询问是否改走 R2。
 - 局域网、ZeroTier、公网 P2P（srflx/prflx）都算直连，可以使用。路径未知时只要不是 relay 也允许（避免误杀）。
 - 同一时刻全局只进行一次直传（呼出或来传）。已有直传时再收到对方的直传 offer，回 `end(busy)`，当前传输不受影响；自己再发一个文件则以 `busy` 失败。经用户确认后的 R2 中转不受此限制，也可与直传同时进行。直传与语音通话互不影响（各自一条 PeerConnection）。
 
@@ -47,7 +47,7 @@
 1. 计算明文哈希、生成 `FileKeys` 和 `FileOffer(via: direct)`，创建无音视频、仅数据通道的 PeerConnection，`createOffer()` 后发 `offer`。
 2. `transport.send` 返回 `null`（没连上中继）或以 `offline` 结束；否则记住这条临时消息的 ID。对方不在线时中继把这条 offer 丢回来，同样以 `offline` 结束。
 3. 启动 `offerTimeout`（默认 120 秒）：对方一直不回 answer 则以 `timeout` 结束，并发 `end(cancel)`。
-4. 收到 `answer` 后取消定时器，应用 SDP，进入连接中，启动 `connectTimeout`（默认 30 秒）。
+4. 收到 `answer` 后取消定时器，应用 SDP，进入连接中，启动 `connectTimeout`（默认 30 秒）。时限内没连上，或连上之前 ICE 就失败：发 `end(no-direct)` 并以 `no-direct` 结束（可以改走中转）。
 5. 数据通道打开后检查 ICE 路径；是 relay 则发 `end(no-direct)` 并以 `no-direct` 结束。通过后按数据通道协议传文件。
 6. 收到 `end(reject)` → `declined`；`end(busy)` → `busy`；`end(no-direct)` → `no-direct`；`end(cancel)` 或其它 → 按取消/失败处理。自己取消发 `end(cancel)`。
 
@@ -56,7 +56,7 @@
 1. 收到 `offer`：xferId 在“已结束”集合里则忽略（防重放，保留最近 64 个）。否则进入“待接受”，界面提示用户选保存位置或拒绝。此时先缓冲对方的 ICE 候选，**先不创建 PeerConnection**。
 2. 已有直传时：发送方和 xferId 都与当前直传相同则忽略（重复投递），否则向发送方回 `end(busy)`。
 3. 用户拒绝：回 `end(reject)`，结束。`offerTimeout` 内未接受：以 `timeout` 结束，不发信令（对方自己会超时）。
-4. 用户接受并选好保存位置：创建 PeerConnection，`acceptOffer`，回 `answer`，进入连接中，启动 `connectTimeout`。媒体/数据通道失败则回 `end(failed)`。
+4. 用户接受并选好保存位置：创建 PeerConnection，`acceptOffer`，回 `answer`，进入连接中，启动 `connectTimeout`。没连上同样以 `no-direct` 结束；连上之后数据通道失败则回 `end(failed)`。
 5. 连接后同样检查 ICE 路径；是 relay 则发 `end(no-direct)`。通过后打开 `FileReceiver`（目标为用户所选路径），开始收数据。
 
 ICE 候选的缓冲与补发规则与通话相同：自己的 offer/answer 发出之前先存本端候选，发出后再发；对方的 SDP 应用完之前先存对端候选，完成后再加入。
@@ -77,25 +77,25 @@ ICE 候选的缓冲与补发规则与通话相同：自己的 offer/answer 发�
 
 ## 端到端加密与数据通道协议
 
-加密完全复用 `FileCipher` / `FileReceiver`：1 MiB 明文一块，XChaCha20-Poly1305，BLAKE2b-256 整文件哈希。接收方边收边算哈希，收完不再重读一遍，否则大文件会超过 `progressTimeout`。`FileReceiver` 的 size 上限改为 100 GiB（中转下载仍由 `FileRelayTransfer` 在调用前按 100 MiB 拒绝）。任何时候每一方内存里最多 `FileDirectProtocol.window`（4）个密文块再加若干个 16 KiB 的数据通道分片，不把整个文件读进内存。加解密和哈希都在后台 isolate 里做，不占界面线程。
+加密完全复用 `FileCipher` / `FileReceiver`：1 MiB 明文一块，XChaCha20-Poly1305，BLAKE2b-256 整文件哈希。接收方边收边算哈希，收完不再重读一遍，否则大文件会超过 `progressTimeout`。`FileReceiver` 的 size 上限改为 100 GiB（中转下载仍由 `FileRelayTransfer` 在调用前按 100 MiB 拒绝）。任何时候每一方内存里最多两个密文块（发送方会提前加密下一块，`FileDirectProtocol.sealAhead`）再加若干个 16 KiB 的数据通道分片，不把整个文件读进内存。加解密和哈希都在后台 isolate 里做，不占界面线程。
 
-WebRTC 数据通道是可靠、有序的，标签为 `whisper-file`。一条密文块可能超过数据通道单条消息上限，所以按 `fragmentSize = 16 KiB` 切开再发。发送前按 `bufferedAmount` 做背压（高水位 1 MiB，低水位 256 KiB）。
+WebRTC 数据通道是可靠、有序的，标签为 `whisper-file`。一条密文块可能超过数据通道单条消息上限，所以按 `fragmentSize = 16 KiB` 切开再发。发送前按 `bufferedAmount` 做背压（高水位 1 MiB，低水位 256 KiB）。flutter_webrtc 的 Windows / Linux 实现不发“缓冲已降低”事件，所以每 5 毫秒查一次缓冲量，不能等事件；取消、断线、`progressTimeout` 都会打断等待。
 
 控制消息是文本 JSON；密文分片是二进制。
 
 控制消息：
 
 ```json
-{"t":"start","next":0,"win":4}
+{"t":"start","next":0}
 {"t":"ack","i":0}
 {"t":"done"}
 {"t":"fail","reason":"corrupt"}
 {"t":"abort"}
 ```
 
-- 数据通道打开且路径检查通过后，接收方用 `FileReceiver.nextIndex`（可能因已有同一份内容的 `.part` 而不是 0）发 `start`。`win` 是接收方允许几块同时在途（已发出、还没 `ack`）；没有这个字段（旧版）按 1 处理，超过 4 按 4 处理。旧版发送方会忽略它，仍然一块一块发。
-- 发送方从 `next` 起逐块 `sealChunk`，把密文按 16 KiB 分片发送；每块收齐并写入后接收方回 `ack`。发送方按序号顺序发，在途块数不超过 `win`，并提前加密后面几块；`ack` 也按顺序，不按顺序的忽略。
-- 接收方几块同时解密，但按顺序写盘，每块写完刷盘再回 `ack`。在途块数超过自己给出的 `win` 时以 `failed` 结束，免得对方占满内存。
+- 数据通道打开且路径检查通过后，接收方用 `FileReceiver.nextIndex`（可能因已有同一份内容的 `.part` 而不是 0）发 `start`。`win` 是接收方允许几块同时在途（已发出、还没 `ack`），等于 1 时不写；没有这个字段按 1 处理，超过 `FileDirectProtocol.window` 按它处理。`window` 目前是 1，也就是一块一块发，原因见下面的“同时发几块”。
+- 发送方从 `next` 起逐块 `sealChunk`，把密文按 16 KiB 分片发送；每块收齐并写入后接收方回 `ack`。发送方按序号顺序发，在途块数不超过 `win`，并提前加密下一块；`ack` 也按顺序，不按顺序的忽略。
+- 接收方按顺序写盘，每块写完刷盘再回 `ack`。在途块数超过自己给出的 `win` 时以 `failed` 结束，免得对方占满内存。
 - 源文件在发送过程中读不了或大小变了：发送方发 `abort`，失败原因 `changed`。
 - 某一块认证失败或长度不对：接收方不写入、`nextIndex` 不变，发 `fail(corrupt)`，删除临时文件，失败原因 `corrupt`。
 - 全部块写完并 `finish` 校验通过后，接收方发 `done`，发送方才认为成功。
@@ -109,6 +109,18 @@ WebRTC 数据通道是可靠、有序的，标签为 `whisper-file`。一条密�
 
 `total` 是这一密文块的总长度，不得超过 `chunkSize + tagLength`；`offset + payload.length` 不得超过 `total`。不合格的分片忽略（不写入、不推进）。
 
+### 同时发几块
+
+2026-12-23 用真实插件（flutter_webrtc 1.6.3，Windows）实测：一个进程里自己传给自己，32 MiB，中间隔一段限速、队列满了就丢包的 UDP 线路，每种测两次。
+
+| 在途块数 | 3 MiB/s，往返 60 ms，队列 512 KiB | 8 MiB/s，往返 180 ms，队列 1 MiB |
+| --- | --- | --- |
+| 1 | 16–17 秒 | 22 秒 |
+| 2 | 39–40 秒 | 11 秒 |
+| 4 | 39–40 秒 | 55 秒没传完 |
+
+块数多时会一下子冲出大量丢包，之后恢复很慢。只有 1 块在两种线路上都稳定，所以取 1。假通道的单元测试测不出这类问题，改动这里要用真实插件重测。
+
 ## 进度、取消、失败原因、断线
 
 - 进度：已完成的明文字节数和总字节数。发送方按已得到 ACK 的块计算（最后一块按实际明文长度）；接收方按已写入的块计算。
@@ -121,7 +133,7 @@ WebRTC 数据通道是可靠、有序的，标签为 `whisper-file`。一条密�
 | `too-large` | 文件太大，不能超过 100 MB。（仅中转路径，行为不变） |
 | `too-large-direct` | 文件太大，不能超过 100 GB。 |
 | `offline` | 对方不在线，无法点对点直传。 |
-| `no-direct` | 当前没有点对点直连（只通了中继），文件不能经过语音中继传输。 |
+| `no-direct` | 两台电脑之间没能建立直连，文件无法直传。 |
 | `busy` | 对方正忙，请稍后再试。 |
 | `declined` | 对方拒绝了这次文件传输。 |
 | `timeout` | 对方没有接受这次传输。 |
