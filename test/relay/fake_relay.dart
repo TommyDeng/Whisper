@@ -68,9 +68,13 @@ class FakeRelay {
   /// 为 true 时连接尝试抛异常（模拟网络不通）。
   bool refuse = false;
 
+  /// 不为 null 时中继在升级前拒绝连接。
+  RelayRejected? rejection;
+
   Future<RelayConnection> connect(Uri uri) async {
     attempts.add(uri);
     if (refuse) throw Exception('network unreachable');
+    if (rejection case final rejected?) throw rejected;
     final connection = FakeConnection(uri);
     connections.add(connection);
     return connection;

@@ -47,12 +47,23 @@ class _PairingPageState extends State<PairingPage> {
   String? _joinError;
   bool _joining = false;
 
+  /// 中继不收我们的邀请（不是成员）。
+  bool _refused = false;
+
   @override
   void initState() {
     super.initState();
     _subscriptions.add(
       _manager.changes.listen((_) {
         if (!mounted) return;
+        if (_manager.membersOnly) {
+          // 中继不收我们的邀请：再生成也一样会被拒，不自动换新的
+          _invitation = null;
+        } else if (_invitation == null && _refused) {
+          // 刚加上联系人，可以发邀请了
+          unawaited(_loadInvitation());
+        }
+        _refused = _manager.membersOnly;
         // 手上的邀请被用掉或过期后，换一个新的
         if (_invitation != null &&
             _manager.openInvitation?.inviteId != _invitation!.inviteId) {
@@ -154,6 +165,8 @@ class _PairingPageState extends State<PairingPage> {
         _toast('对方拒绝了配对请求');
       case PairingNoticeKind.failed:
         if (notice.failure == PairingFailure.cancelled) return;
+        // 邀请码的位置上已经写着原因
+        if (notice.failure == PairingFailure.membersOnly) return;
         _toast(
           describePairingFailure(notice.failure, asInviter: notice.asInviter),
         );
@@ -457,7 +470,12 @@ class _PairingPageState extends State<PairingPage> {
             key: const ValueKey('qr-pending'),
             dimension: _qrSize,
             child: Center(
-              child: _invitationError == null
+              child: _refused
+                  ? Text(
+                      '还不能发邀请',
+                      style: TextStyle(color: AppTheme.text2, fontSize: 14),
+                    )
+                  : _invitationError == null
                   ? const CircularProgressIndicator(strokeWidth: 2)
                   : TextButton(
                       onPressed: () => unawaited(_loadInvitation()),
@@ -501,7 +519,9 @@ class _PairingPageState extends State<PairingPage> {
           children: [
             Expanded(
               child: Text(
-                code == null
+                _refused
+                    ? '中继只接受成员发出的邀请。请让对方把邀请码发给你，填在下面。'
+                    : code == null
                     ? '正在生成邀请码…'
                     : registered
                     ? '可以使用 · 24 小时内有效 · 只能用一次'

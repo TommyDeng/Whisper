@@ -49,6 +49,9 @@ enum PairingFailure {
   used,
   forbidden,
 
+  /// 中继只接受成员发出的邀请，而我们拿不出登记过的会话（一般是还没有联系人）。
+  membersOnly,
+
   /// 同一身份在别处又连了一次。
   replaced,
 
@@ -107,6 +110,8 @@ PairingFailure? _failureForRejection(RelayRejected rejection) {
       return PairingFailure.used;
     case 'forbidden':
       return PairingFailure.forbidden;
+    case 'members-only':
+      return PairingFailure.membersOnly;
   }
   return null; // 其它情况（5xx、限流等）当作暂时故障，重试
 }
@@ -259,6 +264,7 @@ abstract class PairingFlow {
     required List<Duration> backoff,
     required Duration pingInterval,
     bool sendExpiry = false,
+    String? memberSession,
   }) {
     _channel = _InviteChannel(
       uri: baseUri.replace(
@@ -271,6 +277,7 @@ abstract class PairingFlow {
             token: invitation.token,
           ),
           if (sendExpiry) 'expires': '${invitation.expiry}',
+          'member': ?memberSession,
         },
       ),
       connector: connector,
@@ -380,6 +387,9 @@ class InviterPairing extends PairingFlow {
     required super.invitation,
     required super.onPaired,
     required this.myName,
+
+    /// 自己已有的一个会话，向中继证明是成员；没有就传 null，由中继决定收不收。
+    super.memberSession,
     super.backoff = _defaultBackoff,
     super.pingInterval = const Duration(seconds: 25),
   }) : super(role: 'inviter', sendExpiry: true);
@@ -511,6 +521,8 @@ class InviterPairing extends PairingFlow {
       'type': 'pair-response',
       'accepted': response.accepted,
       'payload': response.payload,
+      // 中继先登记这个会话，再把应答转给加入者
+      if (response.accepted) 'sessionId': ?_peer?.sessionId,
     });
   }
 

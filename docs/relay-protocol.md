@@ -20,6 +20,14 @@
 
 `GET /session/<sessionId>?peer=a|b`，WebSocket 升级。`sessionId` 由配对时邀请人随机生成，即 DO 名称；`peer` 是固定身份：邀请人为 `a`，加入者为 `b`。
 
+### 登记
+
+只有登记过的会话能用。没登记的在升级前以 `403 not-registered` 拒绝，不写任何存储；`/file/` 接口同样先查登记，不读正文也不碰 R2。
+
+- 登记由 InviteDO 在邀请人批准配对时完成（第二节），存储键 `registered`。没有取消登记的办法。
+- 登记制之前就在用的会话没有这个标记，但只要存过消息就有 `seq:<peer>`，一样算登记过。从没存过消息的要重新配对。
+- 客户端收到 `not-registered` 时提示需要重新配对，并照常隔一阵再试。
+
 ### 连接
 
 - 接受连接后依次发送：
@@ -58,11 +66,12 @@
 
 ## 二、配对 InviteDO
 
-`GET /invite/<inviteId>?role=inviter|joiner&key=<key>[&expires=<unix 秒>]`，WebSocket 升级。
+`GET /invite/<inviteId>?role=inviter|joiner&key=<key>[&expires=<unix 秒>][&member=<sessionId>]`，WebSocket 升级。
 
 - `inviteId`：邀请码里 16 字节 token 的 base64url（22 个字符），即 DO 名称。
 - `key`：客户端本地随机生成，不出现在邀请码里。邀请人的 key 在登记时绑定；加入者的 key 在发出配对请求时绑定。之后只有持相同 key 的连接才被当作同一方。
 - `expires`：仅邀请人首次登记时需要，邀请的过期时刻（unix 秒）。
+- `member`：仅邀请人首次登记时需要，邀请人已有的任意一个会话 ID，用来证明自己是成员。中继只查它登记过没有，不保存。
 
 ### 状态
 
@@ -88,7 +97,7 @@
 1. 记录存在但 `Date.now() >= expiresAt` → 删除该 DO 的全部存储，按“记录不存在”继续判断，但加入者得到的是 `410 invite-expired`。
 2. 记录不存在：
    - `joiner` → `404 invite-not-found`（刚因过期被删的情况为 `410 invite-expired`）
-   - `inviter`：`expires` 必须是整数，且 `now < expires*1000 <= now + INVITE_MAX_TTL_MS + INVITE_CLOCK_SKEW_MS`，否则 `400 bad-expiry`；合法则登记（`state: "open"`），并设置在 `expiresAt` 触发的 alarm。
+   - `inviter`：`expires` 必须是整数，且 `now < expires*1000 <= now + INVITE_MAX_TTL_MS + INVITE_CLOCK_SKEW_MS`，否则 `400 bad-expiry`；`member` 不是登记过的会话 → `403 members-only`（`OPEN_INVITES` 为 `"1"` 时不查）；都合格则登记（`state: "open"`），并设置在 `expiresAt` 触发的 alarm。
 3. 记录存在：
    - `inviter` 的 `key` 与 `inviterKey` 不同 → `403 forbidden`
    - `state` 为 `done` → `410 invite-used`（两种角色都一样）
@@ -109,7 +118,7 @@
 | 发送方 | 帧 | 要求的状态 | 行为 |
 |---|---|---|---|
 | joiner | `{"type":"pair-request","payload"}` | `open` | 绑定 `joinerKey`，保存 `request`，状态改为 `requested`；回复 `{"type":"stored"}`；邀请人在线则转发 `{"type":"pair-request","payload"}`。 |
-| inviter | `{"type":"pair-response","accepted":bool,"payload"}` | `requested` | 保存 `response`，状态改为 `responded`；回复 `{"type":"stored"}`；已绑定的加入者在线则转发 `{"type":"pair-response","accepted","payload"}`。 |
+| inviter | `{"type":"pair-response","accepted":bool,"payload","sessionId"}` | `requested` | `accepted` 为 true 时先登记会话 `sessionId`（拒绝时不用带），登记不成就用 `1011` 断开，邀请人重连后重发；然后保存 `response`，状态改为 `responded`；回复 `{"type":"stored"}`；已绑定的加入者在线则转发 `{"type":"pair-response","accepted","payload"}`。 |
 | joiner（已绑定） | `{"type":"pair-done"}` | `responded` | 状态改为 `done`，删除 `request` 和 `response`；邀请人在线则转发 `{"type":"pair-done"}`；随后用 `1000` 关闭该邀请的所有连接。记录本身保留到过期，用来拒绝重复使用。 |
 
 错误（回复 `{"type":"error","error":<码>}`）。按“角色 → 状态 → 字段”的顺序检查，报第一个不满足的：
@@ -119,6 +128,7 @@
 - `payload` 不是字符串，或 `pair-request` 的 `payload` 为空 → `bad-payload`（`pair-response` 的 `payload` 允许为空字符串，拒绝时可以不带内容）
 - `payload` 长度超过 `MAX_PAIR_PAYLOAD_CHARS` → `too-large`
 - `accepted` 不是布尔值 → `bad-accepted`
+- `accepted` 为 true 但 `sessionId` 不匹配 `RELAY_ID` → `bad-session-id`
 
 ### 过期
 
@@ -128,17 +138,23 @@ alarm 在 `expiresAt` 触发：用 `4002`（`expired`）关闭所有连接，删
 
 1. 邀请人 A 生成邀请码（公钥 + token + 过期时间，见 `lib/pairing/invitation_code.dart`），以 `inviter` 身份连上 `/invite/<token>` 并保持（或之后重连）等待请求。
 2. 加入者 B 粘贴邀请码，以 `joiner` 身份连接，发送 `pair-request`：payload 是用 A 的公钥加密的 B 的公钥等信息。
-3. A 界面显示 B 的安全码，用户批准或拒绝。批准时 A 随机生成 `sessionId`，放在加密的 `pair-response` payload 里。
+3. A 界面显示 B 的安全码，用户批准或拒绝。批准时 A 随机生成 `sessionId`，放在加密的 `pair-response` payload 里给 B，同时明文带给中继登记（中继在双方连接 `/session/<sessionId>` 时本来就看得到它）。
 4. B 收到后发 `pair-done`，双方各自保存联系人，之后都连 `/session/<sessionId>`（A 为 `peer=a`，B 为 `peer=b`）收发消息。
 
 ## 防滥用
 
-会话 ID 由客户端自己生成，中继分不清一个会话是不是真的配对过，所以按会话的限制挡不住换着 ID 来的人。另有两层限制，实现在 `worker/src/quota.ts`，常量在 `worker/src/relay_limits.ts`：
+**只有成员能用。** 会话要登记过才能用，登记只发生在配对被批准时，而发邀请要先拿出一个登记过的会话。所以陌生人只有被某个成员邀请并批准才进得来。代价和例外：
+
+- 没有联系人的人（新装的，或把联系人全删了的）发不了邀请，只能由成员邀请。
+- 成员之间不分等级：任何成员都能再邀请别人，中继也不能单独取消某个人的资格。
+- 谁都没有联系人时（例如自己新部署一个中继），把 `worker/wrangler.jsonc` 里的 `OPEN_INVITES` 临时改成 `"1"` 部署，配对好第一对之后改回来。
+
+成员自己也可能出错或被盗用，所以另有两层限制，实现在 `worker/src/quota.ts`，常量在 `worker/src/relay_limits.ts`：
 
 - **按来源地址限速**：Cloudflare 的限速绑定，IPv4 按地址、IPv6 按 /64 前缀，每个 Cloudflare 节点各自计数。`/turn-credentials` 每分钟 10 次，`/file/` 每分钟 600 次；超过回 `429 rate-limited`。Worker 自己不保存地址。
 - **全局每日上限**：`QuotaDO` 只有一个实例，只存当天（UTC）的两个总数。TURN 凭据每天 200 份，超过回 `429 daily-quota-exceeded`；上传密文每天 5 GiB（每块至少按 256 KiB 计），超过回 `413 daily-quota-exceeded`。
 
-到了每日上限，所有人当天都不能再上传离线文件、通话只能直连，消息不受影响。这是有意的：宁可停一天，也不让用量无限涨。真正挡住陌生人要在配对时登记会话，目前没有做。
+到了每日上限，所有人当天都不能再上传离线文件、通话只能直连，消息不受影响。这是有意的：宁可停一天，也不让用量无限涨。
 
 ## TURN 临时凭据
 

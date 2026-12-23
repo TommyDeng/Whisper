@@ -67,6 +67,7 @@ class PairingManager {
     required this.identityManager,
     required this.myName,
     required this.onContact,
+    required this.memberSession,
   });
 
   final Uri baseUri;
@@ -79,13 +80,22 @@ class PairingManager {
   /// 保存新联系人（并开始收发消息）。
   final Future<void> Function(Contact contact) onContact;
 
+  /// 自己已有的一个会话 ID，发邀请时向中继证明是成员；没有联系人时为 null。
+  final Future<String?> Function() memberSession;
+
   final Map<String, InviterPairing> _inviters = {};
   final Map<String, JoinerPairing> _joiners = {};
   final _changes = StreamController<void>.broadcast();
   final _notices = StreamController<PairingNotice>.broadcast();
   Future<InvitationCode>? _creating;
   bool _disposed = false;
+  bool _membersOnly = false;
   final Set<PairingFlow> _silenced = {};
+
+  /// 中继因为我们不是成员，拒绝了最近一次发出的邀请。这时再生成新邀请也没用，
+  /// 界面不要自动重试；加了联系人或用户主动重试时清掉。
+  bool get membersOnly =>
+      _membersOnly || _inviters.values.any((flow) => flow.failure == PairingFailure.membersOnly);
 
   /// 任何一个配对的状态变了（广播流）。
   Stream<void> get changes => _changes.stream;
@@ -96,6 +106,7 @@ class PairingManager {
   /// 恢复上次没走完的邀请。
   Future<void> start() async {
     final identity = await identityManager.identity;
+    final member = await memberSession();
     for (final pending in await PendingInviteStore.loadActive()) {
       final invitation = InvitationCode.decode(pending.code);
       if (invitation == null || invitation.isExpired) {
@@ -103,7 +114,7 @@ class PairingManager {
         continue;
       }
       if (pending.role == 'inviter') {
-        _startInviter(identity, invitation);
+        _startInviter(identity, invitation, member);
       } else {
         _startJoiner(identity, invitation);
       }
@@ -133,6 +144,8 @@ class PairingManager {
 
   Future<InvitationCode> _createInvitation() async {
     final identity = await identityManager.identity;
+    final member = await memberSession();
+    _membersOnly = false;
     final invitation = InvitationCode.create(identity.x25519PublicKey);
     await PendingInviteStore.save(PendingInvite(
       inviteId: invitation.inviteId,
@@ -140,7 +153,7 @@ class PairingManager {
       code: invitation.encode(),
       expiry: invitation.expiry,
     ));
-    _startInviter(identity, invitation);
+    _startInviter(identity, invitation, member);
     _notifyChanged();
     return invitation;
   }
@@ -190,7 +203,7 @@ class PairingManager {
   /// 放弃一个正在加入的邀请。
   Future<void> cancelJoin(String inviteId) async => _joiners[inviteId]?.cancel();
 
-  void _startInviter(IdentityKeyPair identity, InvitationCode invitation) {
+  void _startInviter(IdentityKeyPair identity, InvitationCode invitation, String? member) {
     final inviteId = invitation.inviteId;
     if (_disposed || _inviters.containsKey(inviteId)) return;
     Contact? saved;
@@ -200,6 +213,7 @@ class PairingManager {
       identity: identity,
       invitation: invitation,
       myName: myName,
+      memberSession: member,
       onPaired: (peer) async {
         saved = _contactFor(identity, peer);
         await onContact(saved!);
@@ -239,6 +253,8 @@ class PairingManager {
     unawaited(flow.finished.then((status) async {
       flows.remove(inviteId);
       final failure = flow.failure;
+      if (failure == PairingFailure.membersOnly) _membersOnly = true;
+      if (status == PairingStatus.done) _membersOnly = false;
       // 应用退出、或被另一个实例顶掉时保留记录，下次启动接着等；其它结局都是终局
       final silenced = _silenced.remove(flow);
       final keep = _disposed || silenced || (failure == PairingFailure.replaced);
@@ -319,6 +335,21 @@ class PairingManager {
   }
 }
 
+/// 选一个会话向中继证明自己是成员。登记制之前配对、又从没发过消息的会话中继不认，
+/// 所以优先选有过消息的（[Contact.lastMessageTime] 晚于添加时间），其中取最近的。
+String? pickMemberSession(List<Contact> contacts) {
+  bool used(Contact c) => c.lastMessageTime > c.createdAt;
+  Contact? best;
+  for (final contact in contacts) {
+    if (best == null ||
+        (used(contact) && !used(best)) ||
+        (used(contact) == used(best) && contact.lastMessageTime > best.lastMessageTime)) {
+      best = contact;
+    }
+  }
+  return best?.sessionId;
+}
+
 /// 把失败原因翻译成给用户看的话。
 String describePairingFailure(PairingFailure? failure, {required bool asInviter}) {
   switch (failure) {
@@ -330,6 +361,8 @@ String describePairingFailure(PairingFailure? failure, {required bool asInviter}
       return asInviter ? '这个邀请已经失效，请重新生成。' : '这个邀请已经被使用过了。';
     case PairingFailure.forbidden:
       return '这个邀请不属于当前身份。';
+    case PairingFailure.membersOnly:
+      return '还不能发邀请：中继只接受成员发出的邀请，请让对方邀请你。';
     case PairingFailure.replaced:
       return '同一个身份在别处也打开了这个邀请。';
     case PairingFailure.invalidRequest:

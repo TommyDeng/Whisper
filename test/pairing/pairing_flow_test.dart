@@ -70,13 +70,14 @@ void main() {
   });
 
   group('邀请人', () {
-    InviterPairing start() {
+    InviterPairing start({String? member}) {
       final flow = InviterPairing(
         baseUri: _base,
         connector: connect,
         identity: alice,
         invitation: invitation,
         myName: () async => '  爱丽丝 ',
+        memberSession: member,
         onPaired: (peer) async => paired.add(peer),
         backoff: _fast,
       )..start();
@@ -118,6 +119,24 @@ void main() {
       await _until(() => flow.status == PairingStatus.waiting);
     });
 
+    test('有联系人时带上已有的会话作证明，没有就不带', () async {
+      start(member: 'an-existing-session-id');
+      await _until(() => relay.attempts.isNotEmpty);
+      expect(relay.attempts.single.queryParameters['member'], 'an-existing-session-id');
+      start();
+      await _until(() => relay.attempts.length == 2);
+      expect(relay.attempts.last.queryParameters.containsKey('member'), isFalse);
+    });
+
+    test('中继只收成员的邀请：以 membersOnly 结束，不重试', () async {
+      rejection = const RelayRejected(403, 'members-only');
+      final flow = start();
+      expect(await flow.finished, PairingStatus.failed);
+      expect(flow.failure, PairingFailure.membersOnly);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(relay.attempts, hasLength(1));
+    });
+
     test('收到请求后显示对方资料和安全码，批准后保存联系人', () async {
       final flow = await startWithRequest();
       expect(flow.requester!.name, '鲍勃');
@@ -138,6 +157,7 @@ void main() {
         token: invitation.token,
       );
       expect(acceptance.inviter.name, '爱丽丝');
+      expect(response['sessionId'], acceptance.sessionId, reason: '中继要先登记它');
       expect(flow.status, PairingStatus.responding);
       expect(paired, isEmpty, reason: '中继确认收下应答之前不保存');
 
@@ -155,6 +175,7 @@ void main() {
       final response = relay.last.sentOfType('pair-response').single;
       expect(response['accepted'], isFalse);
       expect(response['payload'], '');
+      expect(response.containsKey('sessionId'), isFalse);
 
       relay.last.push({'type': 'stored'});
       expect(await flow.finished, PairingStatus.rejected);
