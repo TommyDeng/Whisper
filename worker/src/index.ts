@@ -1,12 +1,12 @@
 import { handleFileRequest } from "./files";
-import { ROOM_CODE } from "./protocol";
+import { allowClient, quotaStub } from "./quota";
 import { INVITE_KEY, RELAY_ID, parseSessionAuth } from "./relay_limits";
 import { authorizeSessionTurn } from "./session";
 import { type TurnEnv, issueTurnCredentials } from "./turn";
 
-export { RoomDO } from "./room";
 export { SessionDO } from "./session";
 export { InviteDO } from "./invite";
+export { QuotaDO } from "./quota";
 
 function bad(error: string, status = 400): Response {
   return Response.json({ ok: false, error }, { status, headers: { "cache-control": "no-store" } });
@@ -45,10 +45,17 @@ export default {
     if (request.method === "GET" && url.pathname === "/turn-credentials") {
       const auth = parseSessionAuth(request);
       if (!auth) return bad("unauthorized", 401);
+      if (!(await allowClient(env.TURN_LIMITER, request))) return bad("rate-limited", 429);
       const allowed = await authorizeSessionTurn(env.SESSIONS, auth.sessionId, auth.peer);
       if (!allowed.ok) return bad(allowed.error, allowed.status);
+      const quota = quotaStub(env);
+      const nowMs = Date.now();
+      if (!(await quota.reserve("turn", 1, nowMs))) return bad("daily-quota-exceeded", 429);
       const result = await issueTurnCredentials(env as unknown as TurnEnv);
-      if (!result.ok) return bad(result.error, result.status);
+      if (!result.ok) {
+        await quota.release("turn", 1, nowMs);
+        return bad(result.error, result.status);
+      }
       return Response.json(
         { ok: true, iceServers: result.iceServers },
         { headers: { "cache-control": "no-store" } },
@@ -62,31 +69,15 @@ export default {
       );
     }
 
-    const file = handleFileRequest(request, env, url);
-    if (file) return file;
+    if (url.pathname.startsWith("/file/")) {
+      if (!(await allowClient(env.FILE_LIMITER, request))) return bad("rate-limited", 429);
+      const file = handleFileRequest(request, env, url);
+      if (file) return file;
+    }
 
     const relay = routeRelay(request, env, url);
     if (relay) return relay;
 
-    const match = /^\/ws\/([^/]+)$/.exec(url.pathname);
-    if (!match) {
-      return new Response("not found", { status: 404 });
-    }
-
-    let room: string;
-    try {
-      room = decodeURIComponent(match[1]);
-    } catch {
-      return Response.json({ ok: false, error: "bad-room-code" }, { status: 400 });
-    }
-    if (!ROOM_CODE.test(room)) {
-      return Response.json({ ok: false, error: "bad-room-code" }, { status: 400 });
-    }
-    if (request.headers.get("Upgrade") !== "websocket") {
-      return new Response("expected websocket", { status: 426 });
-    }
-
-    const stub = env.ROOMS.get(env.ROOMS.idFromName(room));
-    return stub.fetch(request);
+    return new Response("not found", { status: 404 });
   },
 } satisfies ExportedHandler<Env>;

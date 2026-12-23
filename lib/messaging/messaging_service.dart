@@ -147,8 +147,13 @@ class MessagingService {
   Future<void> start() async {
     if (_started) return;
     _started = true;
-    for (final contact in await ContactStore.getAllContacts()) {
-      await attach(contact);
+    try {
+      for (final contact in await ContactStore.getAllContacts()) {
+        await attach(contact);
+      }
+    } catch (_) {
+      _started = false; // 下次可以重来；attach 会先关掉已有的连接
+      rethrow;
     }
   }
 
@@ -217,7 +222,11 @@ class MessagingService {
     }
     // 回执在中继确认收下之前必须熬得过重启：按原值原样重发。
     for (final receipt in await LocalDatabase.queryOutbox(sessionId)) {
-      client.send(receipt['msgId'] as String, receipt['payload'] as String);
+      client.send(
+        receipt['msgId'] as String,
+        receipt['payload'] as String,
+        background: true,
+      );
     }
     client.start();
     _notify(sessionId);
@@ -363,7 +372,11 @@ class MessagingService {
 
   /// 会话连着就把回执交给中继；没连着时它留在 outbox 里，下次 [attach] 发出。
   void _trySend(String sessionId, ({String msgId, String payload}) receipt) {
-    _sessions[sessionId]?.client.send(receipt.msgId, receipt.payload);
+    _sessions[sessionId]?.client.send(
+      receipt.msgId,
+      receipt.payload,
+      background: true,
+    );
   }
 
   /// 一个会话的全部消息，已解密，按时间升序。
@@ -427,9 +440,13 @@ class MessagingService {
   }
 
   /// 删除已读的、收到的阅后即焚消息（离开聊天界面和启动时调用）。
-  /// [sessionId] 为 null 时处理所有会话。返回删除的条数。
-  Future<int> purgeBurned({String? sessionId}) async {
-    final affected = await LocalDatabase.deleteReadBurned(sessionId: sessionId);
+  /// [sessionId] 为 null 时处理所有会话，[exceptSessionId]（正开着的会话）除外。
+  /// 返回删除的条数。
+  Future<int> purgeBurned({String? sessionId, String? exceptSessionId}) async {
+    final affected = await LocalDatabase.deleteReadBurned(
+      sessionId: sessionId,
+      exceptSessionId: exceptSessionId,
+    );
     for (final row in affected) {
       _plaintext.remove(row['msgId'] as String);
     }
@@ -445,10 +462,13 @@ class MessagingService {
     DateTime? now,
     Duration retention = const Duration(days: 7),
   }) async {
-    final cutoff = (now ?? DateTime.now())
-        .subtract(retention)
-        .millisecondsSinceEpoch;
-    final removed = await LocalDatabase.purgeExpired(cutoff);
+    final at = now ?? DateTime.now();
+    final removed = await LocalDatabase.purgeExpired(
+      at.subtract(retention).millisecondsSinceEpoch,
+      tombstoneCutoff: at
+          .subtract(LocalDatabase.tombstoneRetention)
+          .millisecondsSinceEpoch,
+    );
     for (final message in removed) {
       _plaintext.remove(message.msgId);
       _failed.remove(message.msgId);

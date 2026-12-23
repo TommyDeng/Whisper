@@ -86,7 +86,7 @@ class FileCipherException implements Exception { ... }
 
 /// 接收端：按顺序把密文块解密后写进临时文件，全部写完并校验通过后改名为目标文件。
 class FileReceiver {
-  /// 临时文件是 `<target>.part`。它已存在时接着写（断点续传）：
+  /// 临时文件是 `<target>.<哈希前 8 位>.part`。它已存在时接着写（断点续传）：
   /// 已有长度必须是 chunkSize 的整数倍且小于 size，否则删掉从头开始。
   /// size 为负或超过 maxFileBytes、hash 不是 32 字节：抛 ArgumentError（这两个值来自对方，不可信）。
   static Future<FileReceiver> open({
@@ -158,7 +158,7 @@ class FileReceiver {
 `lib/files/file_relay_transfer.dart` 的 `FileRelayTransfer`：
 
 - `upload(file)`：超过 `maxFileBytes` 抛 `FileTransferException('too-large')`；上传途中源文件读不了或大小变了抛 `FileTransferException('changed')`。生成随机 `fileId` 和 `FileKeys`，逐块加密上传，返回 `FileOffer`。失败或取消时尽力删除已上传的块。
-- `download(offer, target)`：用 `FileReceiver` 写 `<target>.part`，从 `nextIndex` 接着下；全部完成并校验通过后返回目标文件，并尽力删除中继上的块。
+- `download(offer, target)`：用 `FileReceiver` 写 `<target>.<哈希前 8 位>.part`，从 `nextIndex` 接着下；全部完成并校验通过后返回目标文件，并尽力删除中继上的块。
 - 单块遇到暂时性的错误（连不上、超时、`429`、`5xx`）重试（默认 3 次）；中继以其它状态码拒绝时抛 `FileTransferException('rejected')`，不重试。下载时某块认证失败：重新下载这一块一次，仍失败则放弃。
 - 结束方式与临时文件：
 
@@ -262,12 +262,13 @@ Authorization: Whisper <sessionId> <peer>
 | 超过单块大小 | 仍是 `413 chunk-too-large` | 不得写入 |
 | 超过下面的会话总量 | `413 quota-exceeded` | 不得写入；已有块不动 |
 | 超过下面的请求速率 | `429 rate-limited` | 不改存储 |
+| 超过整个中继的每日上传上限 | `413 daily-quota-exceeded` | 不得写入；不占会话总量 |
 
 `409 chunk-exists` 只在本会话已拥有该块时返回；其它会话看到的是 `403`，不能靠 409 探查块是否存在。
 
 ### 配额
 
-按会话（两个 peer 共用同一个池），不按文件、不按 IP：
+按会话（两个 peer 共用同一个池），不按文件。另有按来源地址的限速和全局每日上限，见 [relay-protocol.md](relay-protocol.md) 的“防滥用”：
 
 - **总量**：一个会话当前占用的密文（尚未删除、绑定尚未过期的全部块）不超过 `FILE_SESSION_QUOTA_BYTES` = 1 GiB（1073741824 字节）。不含绑定对象本身。
 - **速率**：一个会话在 `FILE_RATE_LIMIT_WINDOW_MS` = 10 秒内，最多处理 `FILE_RATE_LIMIT_MAX_REQUESTS` = 60 次文件请求（`PUT`/`GET`/`DELETE` 都计数；`401`/`400`/`405` 这类还没进会话记账的请求不计入）。
@@ -280,7 +281,7 @@ Authorization: Whisper <sessionId> <peer>
 
 - `HttpFileRelay` 的 `putChunk` / `getChunk` / `deleteFile` 必须带上该联系人的 `sessionId` 和 `peerRole`，写成上面的 `Authorization` 头。不记录凭据、路径或 `fileId`。
 - 状态码映射（复用已有失败原因，不新增取值）：
-  - `413 quota-exceeded`、`401 unauthorized`、`403 forbidden`，以及其它非暂时性拒绝：`FileTransferException('rejected')`，不重试。`too-large` 仍只用于客户端本地发现文件超过 100 MiB，以免界面文案（“不能超过 100 MB”）与配额不符。
+  - `413 quota-exceeded`、`413 daily-quota-exceeded`、`401 unauthorized`、`403 forbidden`，以及其它非暂时性拒绝：`FileTransferException('rejected')`，不重试。`too-large` 仍只用于客户端本地发现文件超过 100 MiB，以免界面文案（“不能超过 100 MB”）与配额不符。
   - `429 rate-limited`：按已有规则视为暂时性错误，重试；次数用尽后是 `network`。
   - `404` 仍是 `not-found`；`5xx` 和连不上仍按暂时性错误重试。
 

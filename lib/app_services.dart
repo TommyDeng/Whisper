@@ -7,6 +7,7 @@ library;
 import 'dart:async';
 
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 
 import 'app_config.dart';
 import 'call/call_audio.dart';
@@ -30,6 +31,8 @@ import 'session/rtc_config.dart';
 import 'storage/app_database.dart';
 import 'storage/settings_store.dart';
 import 'ui/ui_focus.dart';
+import 'update/app_update.dart';
+import 'update/update_checker.dart';
 import 'voice/ice_strategy.dart';
 
 class AppServices {
@@ -39,6 +42,7 @@ class AppServices {
 
   late final IdentityManager identityManager = IdentityManager(
     store: IdentityStore(profile: AppConfig.profile),
+    hasContacts: () async => (await ContactStore.getAllContacts()).isNotEmpty,
   );
 
   late final MessagingService messaging = MessagingService(
@@ -54,6 +58,12 @@ class AppServices {
     myName: () async =>
         await SettingsStore.get(SettingsStore.displayName) ?? '',
     onContact: _onContact,
+  );
+
+  /// 定期检查新版本。
+  late final UpdateChecker updates = UpdateChecker(
+    latestVersion: () => GithubAppUpdater.forPlatform().latestVersion(),
+    currentVersion: () async => (await PackageInfo.fromPlatform()).version,
   );
 
   /// 当前窗口和打开的会话，供来信提示音使用。
@@ -144,9 +154,23 @@ class AppServices {
 
   Future<void>? _starting;
   Timer? _retentionTimer;
+  Timer? _startRetry;
 
   /// 连接中继：恢复已有会话和没走完的配对。重复调用无效果。
-  Future<void> start() => _starting ??= _start();
+  ///
+  /// 失败时抛异常，并在 30 秒后自动重试：开机自启时系统密钥环可能还没解锁。
+  Future<void> start() => _starting ??= _start().onError((
+    Object error,
+    StackTrace stack,
+  ) {
+    _starting = null;
+    _startRetry?.cancel();
+    _startRetry = Timer(
+      const Duration(seconds: 30),
+      () => unawaited(start().catchError((Object _) {})),
+    );
+    Error.throwWithStackTrace(error, stack);
+  });
 
   Future<void> _start() async {
     await _applyRetention();
@@ -156,16 +180,21 @@ class AppServices {
     );
     calls; // 开始监听来电
     files; // 开始监听大文件直传
+    // 读不到身份就不连中继：连上了也解不开，却会把消息确认掉，中继随即删除。
+    await identityManager.identity;
     await messaging.start();
     await pairing.start();
   }
 
   /// 本地保留策略：超过 7 天的消息删除；上次没来得及清的已读焚毁消息删除。
+  /// 正开着的会话不清焚毁消息，离开那个聊天时才清。
   Future<void> _applyRetention() async {
     unawaited(chatImages.prune().catchError((Object _) {}));
     try {
       await messaging.purgeExpired();
-      await messaging.purgeBurned();
+      await messaging.purgeBurned(
+        exceptSessionId: uiFocus.visibleSessionId,
+      );
     } catch (_) {
       // 这次没清成，下个小时再试
     }
@@ -194,6 +223,7 @@ class AppServices {
   /// 清除本机的全部数据：聊天记录、联系人、邀请、设置、数据库密钥和自己的身份。
   /// 之后应用回到第一次启动时的状态（会生成一个新身份）。对方设备上的数据不受影响。
   Future<void> clearAllData() async {
+    _startRetry?.cancel();
     _retentionTimer?.cancel();
     _retentionTimer = null;
     await calls.hangup();

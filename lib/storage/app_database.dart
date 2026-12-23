@@ -18,7 +18,7 @@ import 'db_encryption.dart';
 class AppDatabase {
   AppDatabase._();
 
-  static const int schemaVersion = 5;
+  static const int schemaVersion = 6;
 
   static Future<Database>? _opening;
 
@@ -183,12 +183,32 @@ class AppDatabase {
       END
     ''');
 
+    // 收到过、后来删掉的消息 ID。中继没收到 ack 时会重投，只看 messages 表的话
+    // 已经焚毁的消息会当成新消息再出现一次。不管从哪条路径删，都由触发器记下。
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS deleted_messages (
+        msgId TEXT PRIMARY KEY,
+        sessionId TEXT NOT NULL,
+        deletedAt INTEGER NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE TRIGGER IF NOT EXISTS trg_messages_delete_tombstone
+      AFTER DELETE ON messages
+      WHEN OLD.direction = 'received'
+      BEGIN
+        INSERT OR REPLACE INTO deleted_messages (msgId, sessionId, deletedAt)
+        VALUES (OLD.msgId, OLD.sessionId, CAST(strftime('%s', 'now') AS INTEGER) * 1000);
+      END
+    ''');
+
     const indexes = {
       'idx_contacts_name': 'contacts(name)',
       'idx_contacts_lastMessageTime': 'contacts(lastMessageTime)',
       'idx_messages_session': 'messages(sessionId, timestamp)',
       'idx_messages_timestamp': 'messages(timestamp)',
       'idx_messages_delivered': 'messages(delivered)',
+      'idx_deleted_messages_deletedAt': 'deleted_messages(deletedAt)',
     };
     for (final entry in indexes.entries) {
       await db.execute('DROP INDEX IF EXISTS ${entry.key}');

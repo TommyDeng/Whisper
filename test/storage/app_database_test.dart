@@ -75,6 +75,57 @@ void main() {
       expect((await LocalDatabase.getMessage('m1'))!.ciphertext, 'ct-m1');
     });
 
+    test('收到的消息不管怎么删，重投都不会再插入；自己发的不受影响', () async {
+      final received = _message('in', direction: 'received');
+      expect(await LocalDatabase.insertMessageIfAbsent(received), isTrue);
+      await LocalDatabase.deleteMessage('in');
+      expect(await LocalDatabase.insertMessageIfAbsent(received), isFalse);
+      expect(await LocalDatabase.getMessage('in'), isNull);
+
+      final expired = _message('old', direction: 'received', timestamp: 5);
+      await LocalDatabase.insertMessage(expired);
+      await LocalDatabase.purgeExpired(6);
+      expect(await LocalDatabase.insertMessageIfAbsent(expired), isFalse);
+
+      await LocalDatabase.insertMessage(_message('out'));
+      await LocalDatabase.deleteMessage('out');
+      expect(await LocalDatabase.insertMessageIfAbsent(_message('out')), isTrue);
+    });
+
+    test('删除记录到期清理；删除整个会话时一起清掉；重新配对后跟到新会话', () async {
+      Future<List<Object?>> tombstones() async => [
+        for (final row in await (await AppDatabase.database).query(
+          'deleted_messages',
+          orderBy: 'msgId',
+        ))
+          '${row['msgId']}@${row['sessionId']}',
+      ];
+      for (final id in ['a', 'b']) {
+        await LocalDatabase.insertMessage(_message(id, direction: 'received'));
+        await LocalDatabase.deleteMessage(id);
+      }
+      expect(await tombstones(), ['a@S', 'b@S']);
+
+      await LocalDatabase.moveSessionMessages(
+        fromSessionId: 'S',
+        toSessionId: 'S2',
+        rewritten: const {},
+        peerPublicKey: 'x',
+      );
+      expect(await tombstones(), ['a@S2', 'b@S2']);
+
+      final now = DateTime.now().millisecondsSinceEpoch;
+      await LocalDatabase.purgeExpired(0, tombstoneCutoff: now - 60000);
+      expect(await tombstones(), hasLength(2), reason: '刚删的还要记着');
+      await LocalDatabase.purgeExpired(0, tombstoneCutoff: now + 60000);
+      expect(await tombstones(), isEmpty);
+
+      await LocalDatabase.insertMessage(_message('c', direction: 'received'));
+      await LocalDatabase.deleteMessage('c');
+      await LocalDatabase.deleteSessionMessages('S');
+      expect(await tombstones(), isEmpty);
+    });
+
     test('未被中继确认的已发消息可以查出来，确认后不再出现', () async {
       await LocalDatabase.insertMessage(_message('m1', timestamp: 1));
       await LocalDatabase.insertMessage(_message('m2', timestamp: 2));

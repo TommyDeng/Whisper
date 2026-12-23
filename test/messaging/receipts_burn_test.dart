@@ -360,6 +360,36 @@ void main() {
       await subscription.cancel();
     });
 
+    test('焚毁消息删掉后中继重投：照常 ack，不再出现，也不再发回执', () async {
+      await service.start();
+      final connection = await welcome();
+      const burn = ChatContent.text('焚毁', sentAt: 1, burn: true);
+      await deliver(connection, 'in-1', burn);
+      await service.markRead(bobContact);
+      expect(
+        await service.purgeBurned(exceptSessionId: _sessionId),
+        0,
+        reason: '正开着的会话不清',
+      );
+      expect(await service.purgeBurned(), 1);
+      await _settle();
+      final receipts = connection.sentOfType('msg').length;
+
+      connection.push({
+        'type': 'msg',
+        'id': 'in-1',
+        'payload': await fromBob('in-1', burn),
+        'ts': 5000,
+      });
+      await _until(
+        () => connection.sentOfType('ack').length == 2,
+        what: '重投的 ack',
+      );
+      await _settle();
+      expect(await service.messages(bobContact), isEmpty);
+      expect(connection.sentOfType('msg'), hasLength(receipts));
+    });
+
     test('只有普通消息时 markRead 不发任何回执', () async {
       await service.start();
       final connection = await welcome();

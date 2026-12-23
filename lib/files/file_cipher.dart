@@ -72,15 +72,27 @@ class FileCipher {
     return (size + chunkSize - 1) ~/ chunkSize;
   }
 
-  /// 流式计算文件明文的 BLAKE2b-256。
-  static Future<Uint8List> hashFile(File file) async {
-    final sink = Blake2b(hashLengthInBytes: hashLength).newHashSink();
-    await for (final part in file.openRead()) {
-      sink.add(part);
-    }
+  /// 流式计算文件明文的 BLAKE2b-256。每读一段调用一次 [onRead]，它抛异常就中止。
+  static Future<Uint8List> hashFile(File file, {void Function()? onRead}) async {
+    final sink = _newHashSink();
+    await _hashInto(sink, file, onRead: onRead);
     sink.close();
     final hash = await sink.hash();
     return Uint8List.fromList(hash.bytes);
+  }
+
+  static HashSink _newHashSink() =>
+      Blake2b(hashLengthInBytes: hashLength).newHashSink();
+
+  static Future<void> _hashInto(
+    HashSink sink,
+    File file, {
+    void Function()? onRead,
+  }) async {
+    await for (final part in file.openRead()) {
+      onRead?.call();
+      sink.add(part);
+    }
   }
 
   /// 从文件里读出第 index 块并加密，返回密文块。index 越界抛 RangeError。
@@ -187,12 +199,16 @@ class FileReceiver {
     this._part,
     this._raf,
     this._nextIndex,
+    this._hashSink,
   ) : chunkCount = FileCipher.chunkCount(_size);
 
-  /// 临时文件是 `<target>.part`。它已存在时接着写（断点续传）：
+  /// 临时文件见 [partFile]。它已存在时接着写（断点续传）：
   /// 已有长度是 chunkSize 的整数倍且小于 size 时从下一块接着写；
   /// 等于 size（且 size 大于 0）时所有块都已写完，可以直接 [finish]；
   /// 其它情况删掉从头开始。
+  ///
+  /// 整文件哈希边收边算，[finish] 不用再读一遍：几十 GB 的文件重算一遍会超过直传的
+  /// 无进展时限，明明收齐了却报失败。续传时已有的部分在这里先读一遍补上。
   static Future<FileReceiver> open({
     required File target,
     required FileKeys keys,
@@ -213,7 +229,7 @@ class FileReceiver {
         '哈希必须是 ${FileCipher.hashLength} 字节',
       );
     }
-    final part = File('${target.path}.part');
+    final part = partFile(target, hash);
     var nextIndex = 0;
     if (await part.exists()) {
       final existing = await part.length();
@@ -225,6 +241,8 @@ class FileReceiver {
         await part.delete();
       }
     }
+    final hashSink = FileCipher._newHashSink();
+    if (nextIndex > 0) await FileCipher._hashInto(hashSink, part);
     final raf = await part.open(mode: FileMode.append);
     return FileReceiver._(
       target,
@@ -234,16 +252,32 @@ class FileReceiver {
       part,
       raf,
       nextIndex,
+      hashSink,
     );
   }
 
+  /// [target] 的临时文件：`<target>.<哈希前 8 位>.part`。
+  /// 名字里带内容的哈希，同名的另一个文件不会接着写在它后面。
+  static File partFile(File target, List<int> hash) {
+    final tag = [
+      for (final byte in hash.take(4)) byte.toRadixString(16).padLeft(2, '0'),
+    ].join();
+    return File('${target.path}.$tag.part');
+  }
+
   final File target;
+
+  /// 这次接收用的临时文件。
+  File get part => _part;
   final FileKeys _keys;
   final int _size;
   final Uint8List _hash;
   final File _part;
   final RandomAccessFile _raf;
   int _nextIndex;
+
+  /// 已写进临时文件的全部明文的哈希。
+  final HashSink _hashSink;
   bool _busy = false;
   bool _closed = false;
 
@@ -285,6 +319,7 @@ class FileReceiver {
       } catch (_) {}
       rethrow;
     }
+    _hashSink.add(clear);
     _nextIndex = index + 1;
   });
 
@@ -299,7 +334,8 @@ class FileReceiver {
     final length = await _part.length();
     var ok = length == _size;
     if (ok) {
-      final actual = await FileCipher.hashFile(_part);
+      _hashSink.close();
+      final actual = (await _hashSink.hash()).bytes;
       var diff = 0;
       for (var i = 0; i < _hash.length; i++) {
         diff |= actual[i] ^ _hash[i];

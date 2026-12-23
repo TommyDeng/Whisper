@@ -16,6 +16,7 @@ import 'package:whisper/storage/storage.dart';
 
 import '../relay/fake_relay.dart';
 import 'fake_file_relay.dart';
+import 'part_file.dart';
 
 const _sessionId = 'session-0000000000000000000001';
 const _auth = FileRelayAuth(sessionId: _sessionId, peer: 'a');
@@ -470,7 +471,7 @@ void main() {
       };
       expect(await files.download(bobContact, message, target), isNull);
       expect(files.downloadState(message.id), isNull);
-      expect(await File('${target.path}.part').length(), 2 * _mib);
+      expect(await partOf(target).length(), 2 * _mib);
       expect(await files.localPaths(_sessionId), isEmpty);
 
       fileRelay.before = null;

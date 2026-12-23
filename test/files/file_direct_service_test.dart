@@ -11,6 +11,7 @@ import 'package:whisper/voice/ice_strategy.dart';
 
 import 'fake_file_direct_transport.dart';
 import 'fake_file_link.dart';
+import 'part_file.dart';
 
 Contact _contact(String deviceId, String sessionId, String role) => Contact(
   deviceId: deviceId,
@@ -241,7 +242,7 @@ void main() {
       ),
     ]);
     expect(await target.exists(), isFalse);
-    expect(await File('${target.path}.part').exists(), isTrue);
+    expect(await partOf(target).exists(), isTrue);
   });
 
   test('密文被改：接收方以 corrupt 失败并删除临时文件', () async {
@@ -269,7 +270,31 @@ void main() {
       ),
     ]);
     expect(await target.exists(), isFalse);
-    expect(await File('${target.path}.part').exists(), isFalse);
+    expect(await partOf(target).exists(), isFalse);
+  });
+
+  test('还在算哈希时就算占用：第二次发送得到 busy，来传也回 busy', () async {
+    final file = await source('a.bin', 2048);
+    final first = alice.send(contact: aliceView, file: file);
+    await expectLater(
+      alice.send(contact: aliceView, file: file),
+      throwsA(
+        isA<FileTransferException>().having((e) => e.code, 'code', 'busy'),
+      ),
+    );
+    alice.cancelActive();
+    await expectLater(first, throwsA(isA<TransferCancelled>()));
+    await _settle();
+    expect(
+      bob.incoming(bobView.sessionId),
+      isEmpty,
+      reason: '算哈希时取消，对方什么都不会看到',
+    );
+    // 取消之后可以马上再发
+    final again = alice.send(contact: aliceView, file: file);
+    await _until(() => bob.incoming(bobView.sessionId).isNotEmpty, what: '来传');
+    bob.decline(bob.incoming(bobView.sessionId).single.id);
+    await expectLater(again, throwsA(isA<FileTransferException>()));
   });
 
   test('超过 100 GiB 在服务层拒绝', () async {

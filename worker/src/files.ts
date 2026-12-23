@@ -1,6 +1,7 @@
 // 文件中转：密文分块暂存在 R2（绑定 FILES，对象名 `<fileId>/<index>`）。约定见 docs/file-relay.md。
 // 隐私：这里不记录任何请求信息（路径、fileId、大小、IP、凭据）。
 import { FILE_ID, MAX_CHUNK_INDEX, MAX_FILE_CHUNK_BYTES, RELAY_ID, isExpired, parseSessionAuth } from "./relay_limits";
+import { quotaStub, uploadCharge } from "./quota";
 import { authorizeSessionFile } from "./session";
 
 const NO_STORE = { "cache-control": "no-store" };
@@ -93,7 +94,7 @@ async function bindOwner(bucket: R2Bucket, fileId: string, sessionId: string): P
   return bound === sessionId ? "same" : "other";
 }
 
-type FileEnv = Pick<Env, "FILES" | "SESSIONS">;
+type FileEnv = Pick<Env, "FILES" | "SESSIONS" | "QUOTA">;
 
 async function account(
   env: FileEnv,
@@ -141,6 +142,14 @@ async function putChunk(
     return billed;
   }
 
+  const quota = quotaStub(env);
+  const charge = uploadCharge(body.byteLength);
+  if (!(await quota.reserve("upload", charge, nowMs))) {
+    await account(env, sessionId, fileId, "put", -body.byteLength, nowMs);
+    if (!owner) await env.FILES.delete(ownerKey(fileId));
+    return fail("daily-quota-exceeded", 413);
+  }
+
   // 只在对象不存在时写入，避免并发上传互相覆盖。
   const created = await env.FILES.put(key, body, {
     onlyIf: new Headers({ "if-none-match": "*" }),
@@ -150,6 +159,7 @@ async function putChunk(
     const raced = await env.FILES.head(key);
     if (raced && !isExpired(raced.uploaded.getTime(), nowMs)) {
       await account(env, sessionId, fileId, "put", -body.byteLength, nowMs);
+      await quota.release("upload", charge, nowMs);
       return fail("chunk-exists", 409);
     }
     await env.FILES.put(key, body);

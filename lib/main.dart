@@ -20,7 +20,8 @@ Future<void> main() async {
   if (autostart != null) {
     unawaited(refreshAutostart(autostart).catchError((Object _) {}));
   }
+  AppServices.instance.updates.start();
   // 连接中继放在界面起来之后；失败（例如密钥存储不可用）不应让应用起不来，
-  // 各连接自己会重连。
+  // start 会自己重试，各连接也会自己重连。
   unawaited(AppServices.instance.start().catchError((Object _) {}));
 }
