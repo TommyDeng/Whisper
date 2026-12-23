@@ -14,8 +14,14 @@ class FileDirectProtocol {
   static const int highWater = 1024 * 1024;
   static const int lowWater = 256 * 1024;
 
-  /// 接收方最多允许几块同时在途（已发出、还没 ack）。双方内存里也最多各留这么多块。
-  static const int window = 4;
+  /// 接收方最多允许几块同时在途（已发出、还没 ack）。
+  ///
+  /// 用真实插件在限速、会丢包的线路上测过：同时发 2 块或 4 块会把线路冲到大量丢包，
+  /// 恢复很慢，比一块一块发慢一倍以上，甚至传不完。改大之前先照 docs/file-direct.md 重测。
+  static const int window = 1;
+
+  /// 发送方提前加密到第几块（含当前这块），网络不用等加密。
+  static const int sealAhead = 2;
 
   static const String typeStart = 'start';
   static const String typeAck = 'ack';

@@ -218,7 +218,7 @@ void main() {
     expect(await target.exists(), isFalse);
   });
 
-  group('几块同时在途', () {
+  group('分块确认', () {
     const latency = Duration(milliseconds: 10);
 
     /// 传一个 [chunks] 块的文件，返回途中最多有几块已发出、还没收到 ack。
@@ -261,14 +261,14 @@ void main() {
       return most;
     }
 
-    test('不等 ack 就接着发，但不超过对方允许的块数', () async {
-      expect(await transfer(9), FileDirectProtocol.window);
+    test('一块得到 ack 才发下一块', () async {
+      expect(await transfer(5), 1);
     });
 
-    test('对方是旧版（start 里没有 win）：一块一块来', () async {
-      links.bob.rewriteText = (text) => text.replaceFirst(',"win":4', '');
-      expect(await transfer(4), 1);
-      expect(links.bob.texts.first, contains('"win":4'));
+    test('对方要求同时发更多块：仍不超过自己的上限', () async {
+      links.bob.rewriteText = (text) =>
+          text.replaceFirst('"next":0', '"next":0,"win":4');
+      expect(await transfer(4), FileDirectProtocol.window);
     });
 
     test('中间一块坏了：双方都是 corrupt，只报一次，不留文件', () async {
@@ -353,6 +353,80 @@ void main() {
       bob.decline(bob.incoming(bobView.sessionId).single.id);
       await expectLater(again, throwsA(isA<FileTransferException>()));
     });
+  });
+
+  /// 开始一次传输，双方都应以 [code] 失败。
+  Future<void> expectBothFail(String code, {Future<void> Function()? after}) async {
+    final file = await source('a.bin', FileCipher.chunkSize + 50);
+    final sent = alice.send(contact: aliceView, file: file);
+    await _until(() => bob.incoming(bobView.sessionId).isNotEmpty, what: '来传');
+    final received = bob.accept(
+      bob.incoming(bobView.sessionId).single.id,
+      File('${dir.path}/saved.bin'),
+    );
+    final failure = throwsA(
+      isA<FileTransferException>().having((e) => e.code, 'code', code),
+    );
+    await Future.wait([
+      expectLater(sent, failure),
+      expectLater(received, failure),
+      if (after != null) after(),
+    ]);
+    expect(links.binarySent, 0);
+  }
+
+  test('一直没连上：双方都是 no-direct，可以改走中转', () async {
+    links.autoConnect = false;
+    await expectBothFail('no-direct');
+  });
+
+  test('还没连上 ICE 就失败：双方都是 no-direct', () async {
+    links.autoConnect = false;
+    await expectBothFail(
+      'no-direct',
+      after: () async {
+        await _settle();
+        links.disconnect();
+      },
+    );
+  });
+
+  test('发送缓冲一直不降：到 progressTimeout 以 network 结束', () async {
+    links.alice.buffered = FileDirectProtocol.highWater;
+    links.alice.drain = Completer<void>();
+    final file = await source('a.bin', 2048);
+    final sent = alice.send(contact: aliceView, file: file);
+    await _until(() => bob.incoming(bobView.sessionId).isNotEmpty, what: '来传');
+    final received = bob.accept(
+      bob.incoming(bobView.sessionId).single.id,
+      File('${dir.path}/saved.bin'),
+    )..ignore();
+    await expectLater(
+      sent,
+      throwsA(
+        isA<FileTransferException>().having((e) => e.code, 'code', 'network'),
+      ),
+    );
+    await expectLater(received, throwsA(isA<FileTransferException>()));
+  });
+
+  test('等发送缓冲时取消：立刻结束', () async {
+    links.alice.buffered = FileDirectProtocol.highWater;
+    links.alice.drain = Completer<void>();
+    final file = await source('a.bin', 2048);
+    final sent = alice.send(contact: aliceView, file: file);
+    await _until(() => bob.incoming(bobView.sessionId).isNotEmpty, what: '来传');
+    bob
+        .accept(
+          bob.incoming(bobView.sessionId).single.id,
+          File('${dir.path}/saved.bin'),
+        )
+        .ignore();
+    await _until(() => links.alice.draining, what: '等缓冲');
+    final watch = Stopwatch()..start();
+    alice.cancelActive();
+    await expectLater(sent, throwsA(isA<TransferCancelled>()));
+    expect(watch.elapsed, lessThan(const Duration(seconds: 1)));
   });
 
   test('传输中断：失败为 network，接收端保留临时文件', () async {

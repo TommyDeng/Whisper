@@ -61,18 +61,28 @@ abstract class FileDirectLink {
 
   Future<int> bufferedAmount();
 
-  /// 等到发送缓冲降到低水位，或通道已关闭。
+  /// 等到发送缓冲降到低水位，或通道已关闭。不设时限，由调用方决定等多久。
   Future<void> waitForDrain();
 
   /// 关闭连接。可以重复调用。
   Future<void> close();
 }
 
+/// 插件底层固定留了这么多个 ICE 服务器的位置，多写会越界。
+const int _iceServerSlots = 8;
+
 /// 只含 STUN、不含 TURN 的 PeerConnection 配置。文件不得走 TURN。
+///
+/// 桌面端插件（flutter_webrtc 1.6.3）所有连接共用一份配置，新配置只覆盖写到的项：
+/// 上次通话留下的 TURN 服务器和 `iceTransportPolicy` 会混进来。所以每一项都明确写上，
+/// 用不到的服务器位置填空地址，底层会跳过空地址。
 Map<String, dynamic> buildFilePeerConnectionConfig() => {
   'iceServers': [
-    {'urls': defaultStunUrl},
+    {'urls': defaultStunUrl, 'username': '', 'credential': ''},
+    for (var i = 1; i < _iceServerSlots; i++)
+      {'urls': '', 'username': '', 'credential': ''},
   ],
+  'iceTransportPolicy': 'all',
   'sdpSemantics': 'unified-plan',
   'bundlePolicy': 'max-bundle',
   'rtcpMuxPolicy': 'require',
@@ -83,13 +93,14 @@ class WebRtcFileLink implements FileDirectLink {
   WebRtcFileLink({Map<String, dynamic>? config})
     : _config = config ?? buildFilePeerConnectionConfig();
 
+  static const Duration _drainPoll = Duration(milliseconds: 5);
+
   final Map<String, dynamic> _config;
 
   final _candidates = StreamController<CallCandidate>();
   final _states = StreamController<FileLinkState>();
   final _paths = StreamController<IcePathType>.broadcast();
   final _messages = StreamController<FileLinkMessage>();
-  final _drain = StreamController<void>.broadcast();
 
   RTCPeerConnection? _pc;
   RTCDataChannel? _channel;
@@ -190,13 +201,10 @@ class WebRtcFileLink implements FileDirectLink {
 
   @override
   Future<void> waitForDrain() async {
-    if (_closed) return;
-    final amount = await bufferedAmount();
-    if (amount <= FileDirectProtocolLowWater.lowWater) return;
-    try {
-      await _drain.stream.first.timeout(const Duration(seconds: 30));
-    } on TimeoutException {
-      throw StateError('数据通道发送缓冲没有降下来');
+    // 插件的 Windows / Linux 实现不发“缓冲已降低”事件，只能隔一会儿查一次。
+    while (!_closed &&
+        await bufferedAmount() > FileDirectProtocolLowWater.lowWater) {
+      await Future<void>.delayed(_drainPoll);
     }
   }
 
@@ -219,7 +227,6 @@ class WebRtcFileLink implements FileDirectLink {
     await _states.close();
     await _paths.close();
     await _messages.close();
-    await _drain.close();
   }
 
   Future<RTCPeerConnection> _open() async {
@@ -265,10 +272,6 @@ class WebRtcFileLink implements FileDirectLink {
 
   void _attachChannel(RTCDataChannel channel) {
     _channel = channel;
-    channel.bufferedAmountLowThreshold = FileDirectProtocolLowWater.lowWater;
-    channel.onBufferedAmountLow = (_) {
-      if (!_drain.isClosed) _drain.add(null);
-    };
     channel.onMessage = (message) {
       if (_closed || _messages.isClosed) return;
       if (message.isBinary) {

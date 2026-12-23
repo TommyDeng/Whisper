@@ -94,7 +94,7 @@ void main() {
       expect(fileTransferErrorText('other'), texts['failed']);
       expect(fileTransferErrorText('too-large-direct'), '文件太大，不能超过 100 GB。');
       expect(fileTransferErrorText('offline'), '对方不在线，无法点对点直传。');
-      expect(fileTransferErrorText('no-direct'), contains('不能经过语音中继'));
+      expect(fileTransferErrorText('no-direct'), contains('没能建立直连'));
       expect(fileTransferErrorText('busy'), '对方正忙，请稍后再试。');
       expect(fileTransferErrorText('declined'), '对方拒绝了这次文件传输。');
       expect(fileTransferErrorText('timeout'), '对方没有接受这次传输。');

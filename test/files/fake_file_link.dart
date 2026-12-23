@@ -61,6 +61,11 @@ class FakeFileLink implements FileDirectLink {
   Completer<void>? gate;
   bool corruptNext = false;
 
+  /// 发送缓冲里的字节数；[drain] 不为空时，等它完成才算降下来。
+  int buffered = 0;
+  Completer<void>? drain;
+  bool draining = false;
+
   /// 发出的控制消息；[rewriteText] 可以在送达前改写，用来冒充旧版。
   final texts = <String>[];
   String Function(String text)? rewriteText;
@@ -161,10 +166,14 @@ class FakeFileLink implements FileDirectLink {
   }
 
   @override
-  Future<int> bufferedAmount() async => 0;
+  Future<int> bufferedAmount() async => buffered;
 
   @override
-  Future<void> waitForDrain() async {}
+  Future<void> waitForDrain() async {
+    draining = true;
+    await drain?.future;
+    draining = false;
+  }
 
   @override
   Future<void> close() async {
