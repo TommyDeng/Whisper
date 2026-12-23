@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 /// 身份密钥对：X25519 用于密钥交换，Ed25519 用于签名。
@@ -42,14 +43,20 @@ class IdentityStore {
   String get _x25519PrivateKeyKey => 'x25519_private_key$_suffix';
   String get _ed25519PrivateKeyKey => 'ed25519_private_key$_suffix';
 
-  /// 从安全存储加载身份密钥对，如果不存在则返回 null。
+  /// 从安全存储加载身份密钥对，不存在、不完整或内容损坏则返回 null。
   Future<IdentityKeyPair?> load() async {
     final x25519PrivateB64 = await _storage.read(key: _x25519PrivateKeyKey);
     final ed25519PrivateB64 = await _storage.read(key: _ed25519PrivateKeyKey);
     if (x25519PrivateB64 == null || ed25519PrivateB64 == null) return null;
 
-    final x25519Private = base64Url.decode(x25519PrivateB64);
-    final ed25519Private = base64Url.decode(ed25519PrivateB64);
+    final Uint8List x25519Private;
+    final Uint8List ed25519Private;
+    try {
+      x25519Private = base64Url.decode(x25519PrivateB64);
+      ed25519Private = base64Url.decode(ed25519PrivateB64);
+    } on FormatException {
+      return null;
+    }
 
     return IdentityKeyPair(
       x25519PublicKey: await _deriveX25519PublicKey(x25519Private),
@@ -116,30 +123,53 @@ Future<IdentityKeyPair> generateIdentityKeyPair() async {
   );
 }
 
+/// 本机已经有联系人，身份私钥却读不到。
+class IdentityUnavailableException implements Exception {
+  const IdentityUnavailableException();
+
+  @override
+  String toString() => 'IdentityUnavailableException';
+}
+
 /// 身份管理器：首次启动生成身份，后续从安全存储加载。
 class IdentityManager {
-  IdentityManager({required this.store});
+  IdentityManager({required this.store, required this.hasContacts});
 
   final IdentityStore store;
-  IdentityKeyPair? _keyPair;
 
-  /// 获取当前身份，首次调用时生成并保存。
-  Future<IdentityKeyPair> get identity async {
-    if (_keyPair != null) return _keyPair!;
-    final existing = await store.load();
-    if (existing != null) {
-      _keyPair = existing;
-      return existing;
+  /// 本机有没有联系人。有的话身份一定生成过，读不到私钥时不能悄悄换一个新的：
+  /// 那会覆盖原来的私钥，所有联系人都得重新配对。
+  final Future<bool> Function() hasContacts;
+
+  Future<IdentityKeyPair>? _loading;
+
+  /// 最近一次读取失败了，供界面提示。之后读到了会变回 false。
+  ValueListenable<bool> get unavailable => _unavailable;
+  final _unavailable = ValueNotifier(false);
+
+  /// 获取当前身份，首次启动时生成并保存。读不到时抛异常且不缓存，下次访问重试。
+  Future<IdentityKeyPair> get identity => _loading ??= _load();
+
+  Future<IdentityKeyPair> _load() async {
+    try {
+      var keyPair = await store.load();
+      if (keyPair == null) {
+        if (await hasContacts()) throw const IdentityUnavailableException();
+        keyPair = await generateIdentityKeyPair();
+        await store.save(keyPair);
+      }
+      _unavailable.value = false;
+      return keyPair;
+    } catch (_) {
+      _loading = null;
+      _unavailable.value = true;
+      rethrow;
     }
-    final generated = await generateIdentityKeyPair();
-    await store.save(generated);
-    _keyPair = generated;
-    return generated;
   }
 
   /// 清除身份（用于注销/重置）。
   Future<void> reset() async {
-    _keyPair = null;
+    _loading = null;
     await store.clear();
   }
 }

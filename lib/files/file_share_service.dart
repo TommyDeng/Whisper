@@ -273,7 +273,10 @@ class FileShareService {
     final state = _uploads[id] ?? _downloads[id];
     if (state != null) {
       state._cancel.cancel();
-      if (state.isDirect && state.isUpload) direct?.cancelActive();
+      // 已经失败的只是清掉记录，不能把正在进行的另一次直传取消掉
+      if (state.isDirect && state.isUpload && !state.failed) {
+        direct?.cancelActive();
+      }
       if (state.failed) {
         _remove(state);
         _notify(state.sessionId);

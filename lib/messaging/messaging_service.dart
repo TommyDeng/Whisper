@@ -147,8 +147,13 @@ class MessagingService {
   Future<void> start() async {
     if (_started) return;
     _started = true;
-    for (final contact in await ContactStore.getAllContacts()) {
-      await attach(contact);
+    try {
+      for (final contact in await ContactStore.getAllContacts()) {
+        await attach(contact);
+      }
+    } catch (_) {
+      _started = false; // 下次可以重来；attach 会先关掉已有的连接
+      rethrow;
     }
   }
 

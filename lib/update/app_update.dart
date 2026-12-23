@@ -2,7 +2,7 @@
 ///
 /// 新版本从 GitHub Releases 取。下载的安装包必须先过两关才会运行：
 /// `SHA256SUMS` 的签名用内置的发布公钥校验，安装包的 SHA-256 与其中一致。
-/// 只在用户打开「关于」时才联网检查。
+/// 检查的时机见 update_checker.dart；下载和安装都要用户点了才开始。
 library;
 
 import 'dart:async';
@@ -133,6 +133,11 @@ abstract class UpdateHttp {
 }
 
 class IoUpdateHttp implements UpdateHttp {
+  IoUpdateHttp({this.stallTimeout = const Duration(seconds: 30)});
+
+  /// 这么久没有收到任何数据就当作断了，抛 [TimeoutException]。
+  final Duration stallTimeout;
+
   HttpClient _client() =>
       HttpClient()..connectionTimeout = const Duration(seconds: 15);
 
@@ -142,8 +147,8 @@ class IoUpdateHttp implements UpdateHttp {
     try {
       final request = await client.getUrl(uri);
       request.followRedirects = false;
-      final response = await request.close();
-      await response.drain<void>();
+      final response = await request.close().timeout(stallTimeout);
+      await response.timeout(stallTimeout).drain<void>();
       return response.headers.value(HttpHeaders.locationHeader);
     } finally {
       client.close(force: true);
@@ -151,9 +156,10 @@ class IoUpdateHttp implements UpdateHttp {
   }
 
   Future<HttpClientResponse> _get(HttpClient client, Uri uri) async {
-    final response = await (await client.getUrl(uri)).close();
+    final request = await client.getUrl(uri);
+    final response = await request.close().timeout(stallTimeout);
     if (response.statusCode != HttpStatus.ok) {
-      await response.drain<void>();
+      await response.timeout(stallTimeout).drain<void>();
       throw UpdateException('下载失败（${response.statusCode}）');
     }
     return response;
@@ -165,7 +171,7 @@ class IoUpdateHttp implements UpdateHttp {
     try {
       final response = await _get(client, uri);
       final builder = BytesBuilder(copy: false);
-      await for (final chunk in response) {
+      await for (final chunk in response.timeout(stallTimeout)) {
         builder.add(chunk);
         // 校验和文件只有几百字节，过大说明拿到的不是它。
         if (builder.length > 1 << 20) {
@@ -192,7 +198,7 @@ class IoUpdateHttp implements UpdateHttp {
       var received = 0;
       final digests = _DigestSink();
       final hasher = sha256.startChunkedConversion(digests);
-      await for (final chunk in response) {
+      await for (final chunk in response.timeout(stallTimeout)) {
         sink.add(chunk);
         hasher.add(chunk);
         received += chunk.length;

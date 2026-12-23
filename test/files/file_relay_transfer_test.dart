@@ -8,6 +8,7 @@ import 'package:whisper/files/file_relay_api.dart';
 import 'package:whisper/files/file_relay_transfer.dart';
 
 import 'fake_file_relay.dart';
+import 'part_file.dart';
 
 const _mib = FileCipher.chunkSize;
 const _auth = FileRelayAuth(sessionId: 'AAAAAAAAAAAAAAAAAAAAAA', peer: 'a');
@@ -32,7 +33,6 @@ void main() {
   }
 
   File target([String name = 'out.bin']) => File('${dir.path}/$name');
-  File partOf(File file) => File('${file.path}.part');
 
   Matcher failure(String code) =>
       isA<FileTransferException>().having((e) => e.code, 'code', code);

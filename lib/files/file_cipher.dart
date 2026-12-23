@@ -72,10 +72,10 @@ class FileCipher {
     return (size + chunkSize - 1) ~/ chunkSize;
   }
 
-  /// 流式计算文件明文的 BLAKE2b-256。
-  static Future<Uint8List> hashFile(File file) async {
+  /// 流式计算文件明文的 BLAKE2b-256。每读一段调用一次 [onRead]，它抛异常就中止。
+  static Future<Uint8List> hashFile(File file, {void Function()? onRead}) async {
     final sink = _newHashSink();
-    await _hashInto(sink, file);
+    await _hashInto(sink, file, onRead: onRead);
     sink.close();
     final hash = await sink.hash();
     return Uint8List.fromList(hash.bytes);
@@ -84,8 +84,13 @@ class FileCipher {
   static HashSink _newHashSink() =>
       Blake2b(hashLengthInBytes: hashLength).newHashSink();
 
-  static Future<void> _hashInto(HashSink sink, File file) async {
+  static Future<void> _hashInto(
+    HashSink sink,
+    File file, {
+    void Function()? onRead,
+  }) async {
     await for (final part in file.openRead()) {
+      onRead?.call();
       sink.add(part);
     }
   }
@@ -197,7 +202,7 @@ class FileReceiver {
     this._hashSink,
   ) : chunkCount = FileCipher.chunkCount(_size);
 
-  /// 临时文件是 `<target>.part`。它已存在时接着写（断点续传）：
+  /// 临时文件见 [partFile]。它已存在时接着写（断点续传）：
   /// 已有长度是 chunkSize 的整数倍且小于 size 时从下一块接着写；
   /// 等于 size（且 size 大于 0）时所有块都已写完，可以直接 [finish]；
   /// 其它情况删掉从头开始。
@@ -224,7 +229,7 @@ class FileReceiver {
         '哈希必须是 ${FileCipher.hashLength} 字节',
       );
     }
-    final part = File('${target.path}.part');
+    final part = partFile(target, hash);
     var nextIndex = 0;
     if (await part.exists()) {
       final existing = await part.length();
@@ -251,7 +256,19 @@ class FileReceiver {
     );
   }
 
+  /// [target] 的临时文件：`<target>.<哈希前 8 位>.part`。
+  /// 名字里带内容的哈希，同名的另一个文件不会接着写在它后面。
+  static File partFile(File target, List<int> hash) {
+    final tag = [
+      for (final byte in hash.take(4)) byte.toRadixString(16).padLeft(2, '0'),
+    ].join();
+    return File('${target.path}.$tag.part');
+  }
+
   final File target;
+
+  /// 这次接收用的临时文件。
+  File get part => _part;
   final FileKeys _keys;
   final int _size;
   final Uint8List _hash;

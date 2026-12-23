@@ -416,6 +416,15 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
     if (chosen == 'clear') await _clearAllData();
   }
 
+  void _openAbout() => unawaited(
+    showAboutWhisperDialog(
+      context,
+      autostart: Autostart.forPlatform(),
+      updater: GithubAppUpdater.forPlatform(),
+      onQuitForUpdate: _services.window.quit,
+    ),
+  );
+
   /// 窗口至少这么宽才分栏；再窄就退回单栏（先列表，点进去是整页聊天）。
   static const double splitMinWidth = 720;
   static const double _sidebarWidth = 300;
@@ -518,14 +527,7 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
                     tooltip: '关于',
                     size: _headerButton,
                     icon: Icons.info_outline,
-                    onPressed: () => unawaited(
-                      showAboutWhisperDialog(
-                        context,
-                        autostart: Autostart.forPlatform(),
-                        updater: GithubAppUpdater.forPlatform(),
-                        onQuitForUpdate: _services.window.quit,
-                      ),
-                    ),
+                    onPressed: _openAbout,
                   ),
                   Builder(
                     builder: (buttonContext) => TermIconButton(
@@ -539,48 +541,37 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
               ),
             ),
           ),
-          if (pendingRequests > 0)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-              child: InkWell(
-                onTap: _openPairing,
-                child: Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  decoration: const BoxDecoration(
-                    color: AppTheme.accentSoft,
-                    borderRadius: AppTheme.corners,
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.person_add_outlined,
-                        size: 16,
-                        color: AppTheme.accent,
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          '有 $pendingRequests 个配对请求等你处理',
-                          style: const TextStyle(
-                            color: AppTheme.accent,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ),
-                      const Icon(
-                        Icons.chevron_right,
-                        size: 18,
-                        color: AppTheme.accent,
-                      ),
-                    ],
-                  ),
-                ),
+          ValueListenableBuilder(
+            valueListenable: _services.identityManager.unavailable,
+            builder: (context, unavailable, _) => unavailable
+                ? const _SidebarNotice(
+                    icon: Icons.key_off_outlined,
+                    color: AppTheme.alert,
+                    text:
+                        '读不到本机的身份密钥，暂时不能收发消息。正在自动重试；'
+                        '如果一直这样，先重启电脑再看。',
+                  )
+                : const SizedBox.shrink(),
+          ),
+          ListenableBuilder(
+            listenable: _services.updates,
+            builder: (context, _) => switch (_services.updates.available) {
+              final version? => _SidebarNotice(
+                icon: Icons.system_update_alt,
+                color: AppTheme.amber,
+                text: '有新版本 $version',
+                onTap: _openAbout,
               ),
+              null => const SizedBox.shrink(),
+            },
+          ),
+          if (pendingRequests > 0)
+            _SidebarNotice(
+              icon: Icons.person_add_outlined,
+              color: AppTheme.accent,
+              background: AppTheme.accentSoft,
+              text: '有 $pendingRequests 个配对请求等你处理',
+              onTap: _openPairing,
             ),
           Expanded(child: _buildList(selected)),
           Padding(
@@ -739,6 +730,59 @@ class _UnreadBadge extends StatelessWidget {
             color: AppTheme.onAlert,
             fontSize: 11,
             fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 边栏顶部的一条提示；给了 [onTap] 就可以点。
+class _SidebarNotice extends StatelessWidget {
+  const _SidebarNotice({
+    required this.icon,
+    required this.color,
+    required this.text,
+    this.background = AppTheme.field,
+    this.onTap,
+  });
+
+  final IconData icon;
+  final Color color;
+  final Color background;
+  final String text;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: AppTheme.corners,
+          ),
+          child: Row(
+            children: [
+              Icon(icon, size: 16, color: color),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  text,
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              if (onTap != null)
+                Icon(Icons.chevron_right, size: 18, color: color),
+            ],
           ),
         ),
       ),

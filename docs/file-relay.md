@@ -86,7 +86,7 @@ class FileCipherException implements Exception { ... }
 
 /// 接收端：按顺序把密文块解密后写进临时文件，全部写完并校验通过后改名为目标文件。
 class FileReceiver {
-  /// 临时文件是 `<target>.part`。它已存在时接着写（断点续传）：
+  /// 临时文件是 `<target>.<哈希前 8 位>.part`。它已存在时接着写（断点续传）：
   /// 已有长度必须是 chunkSize 的整数倍且小于 size，否则删掉从头开始。
   /// size 为负或超过 maxFileBytes、hash 不是 32 字节：抛 ArgumentError（这两个值来自对方，不可信）。
   static Future<FileReceiver> open({
@@ -158,7 +158,7 @@ class FileReceiver {
 `lib/files/file_relay_transfer.dart` 的 `FileRelayTransfer`：
 
 - `upload(file)`：超过 `maxFileBytes` 抛 `FileTransferException('too-large')`；上传途中源文件读不了或大小变了抛 `FileTransferException('changed')`。生成随机 `fileId` 和 `FileKeys`，逐块加密上传，返回 `FileOffer`。失败或取消时尽力删除已上传的块。
-- `download(offer, target)`：用 `FileReceiver` 写 `<target>.part`，从 `nextIndex` 接着下；全部完成并校验通过后返回目标文件，并尽力删除中继上的块。
+- `download(offer, target)`：用 `FileReceiver` 写 `<target>.<哈希前 8 位>.part`，从 `nextIndex` 接着下；全部完成并校验通过后返回目标文件，并尽力删除中继上的块。
 - 单块遇到暂时性的错误（连不上、超时、`429`、`5xx`）重试（默认 3 次）；中继以其它状态码拒绝时抛 `FileTransferException('rejected')`，不重试。下载时某块认证失败：重新下载这一块一次，仍失败则放弃。
 - 结束方式与临时文件：
 

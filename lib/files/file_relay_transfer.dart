@@ -68,7 +68,7 @@ class FileRelayTransfer {
     if (size > FileCipher.maxFileBytes) {
       throw const FileTransferException('too-large');
     }
-    final hash = await FileCipher.hashFile(file);
+    final hash = await FileCipher.hashFile(file, onRead: () => _check(cancel));
     final keys = FileKeys.random();
     final fileId = FileOffer.newFileId();
     final count = FileCipher.chunkCount(size);
@@ -110,7 +110,7 @@ class FileRelayTransfer {
     }
   }
 
-  /// 下载 [offer] 到 [target]（临时文件是 `<target>.part`，已存在时续传）。
+  /// 下载 [offer] 到 [target]（临时文件见 [FileReceiver.partFile]，已存在时续传）。
   /// 成功后返回目标文件，并尽力删除中继上的块。
   Future<File> download(
     FileOffer offer,

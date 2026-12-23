@@ -5,6 +5,8 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whisper/files/file_cipher.dart';
 
+import 'part_file.dart';
+
 const _mib = FileCipher.chunkSize;
 
 /// 可重复的伪随机内容，避免各块内容相同。
@@ -233,8 +235,6 @@ void main() {
   });
 
   group('FileReceiver', () {
-    File partOf(File target) => File('${target.path}.part');
-
     Future<void> receiveWhole(int size) async {
       final content = _pattern(size);
       final file = await source(content);
@@ -397,6 +397,35 @@ void main() {
       expect(await partOf(target).exists(), isFalse);
     });
 
+    test('同名的另一个文件不接着上次的临时文件写', () async {
+      final keys = FileKeys.random();
+      final target = File('${dir.path}/out.bin');
+      final old = await source(_pattern(2 * _mib));
+      final first = await FileReceiver.open(
+        target: target,
+        keys: keys,
+        size: 2 * _mib,
+        hash: await FileCipher.hashFile(old),
+      );
+      await first.addChunk(0, (await sealAll(old, keys)).first);
+      await first.close();
+
+      final content = Uint8List(2 * _mib)..fillRange(0, 2 * _mib, 9);
+      final other = await source(content);
+      final chunks = await sealAll(other, keys);
+      final second = await FileReceiver.open(
+        target: target,
+        keys: keys,
+        size: 2 * _mib,
+        hash: await FileCipher.hashFile(other),
+      );
+      expect(second.nextIndex, 0);
+      await second.addChunk(0, chunks[0]);
+      await second.addChunk(1, chunks[1]);
+      await second.finish();
+      expect(await target.readAsBytes(), content);
+    });
+
     test('临时文件长度不是整块或不小于 size 时从头开始', () async {
       final content = _pattern(_mib + 100);
       final file = await source(content);
@@ -406,7 +435,10 @@ void main() {
       final target = File('${dir.path}/out.bin');
 
       for (final staleLength in [123, 2 * _mib]) {
-        await partOf(target).writeAsBytes(Uint8List(staleLength), flush: true);
+        await FileReceiver.partFile(
+          target,
+          hash,
+        ).writeAsBytes(Uint8List(staleLength), flush: true);
         final receiver = await FileReceiver.open(
           target: target,
           keys: keys,
@@ -496,7 +528,10 @@ void main() {
       final content = _pattern(_mib + 100);
       final file = await source(content);
       final target = File('${dir.path}/out.bin');
-      await partOf(target).writeAsBytes(Uint8List(content.length), flush: true);
+      await FileReceiver.partFile(
+        target,
+        await FileCipher.hashFile(file),
+      ).writeAsBytes(Uint8List(content.length), flush: true);
       final receiver = await FileReceiver.open(
         target: target,
         keys: FileKeys.random(),
@@ -514,7 +549,10 @@ void main() {
       final keys = FileKeys.random();
       final chunks = await sealAll(file, keys);
       final target = File('${dir.path}/out.bin');
-      await partOf(target).writeAsBytes(const [], flush: true);
+      await FileReceiver.partFile(
+        target,
+        await FileCipher.hashFile(file),
+      ).writeAsBytes(const [], flush: true);
       final receiver = await FileReceiver.open(
         target: target,
         keys: keys,

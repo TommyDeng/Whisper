@@ -45,7 +45,7 @@
 - Windows 托盘仍不闪的原因：`FlashWindowEx` 闪任务栏时会给窗口发 `WM_NCACTIVATE`，window_manager 把它报成 focus 事件，`onWindowFocus` 就把闪烁停了，还把窗口记成在前台。现在 Windows 上收到 focus / blur 先用 `refreshFocus()` 问真实状态。空白 ico 也改成和未读图标一样的 BMP 格式。没有 Windows 机器，未实测。
 - 通话条：播放设备直接显示成一行，去掉悬停提示（在 Linux 上悬停提示画成一大块灰色）。
 - 开机自启动带 `--hidden`：两个 runner 看到它就不在第一帧显示窗口，只留托盘。Linux 用最小工程实测过（Dart 照常启动、`isVisible` 为 false、之后 `show()` 正常）。启动时会把旧版本写的启动项重写一遍（`refreshAutostart`）。
-- 自动更新（`lib/update/`）：「关于」打开时请求 `releases/latest` 的跳转地址得到最新版本号；有新版本时显示「更新客户端」。下载前先用内置的发布公钥（`kReleasePublicKey`）校验 `SHA256SUMS.asc`，再核对安装包哈希，任何一步不过都不安装。Windows 安装器版：脱离进程的批处理静默跑安装器再启动；deb：`pkexec apt-get install`；AppImage：替换 `$APPIMAGE`；便携包只给下载链接。对真实的 v1.0.5 Release 跑通过“查版本、下载、验签、验哈希”，安装和重启这一步没有实测。**换发布密钥或改安装包文件名时要同步改 `lib/update/`**，否则老客户端会拒绝更新。
+- 自动更新（`lib/update/`）：启动 30 秒后、之后每天一次，以及「关于」打开时，请求 `releases/latest` 的跳转地址得到最新版本号；有新版本时显示「更新客户端」。下载前先用内置的发布公钥（`kReleasePublicKey`）校验 `SHA256SUMS.asc`，再核对安装包哈希，任何一步不过都不安装。Windows 安装器版：脱离进程的批处理静默跑安装器再启动；deb：`pkexec apt-get install`；AppImage：替换 `$APPIMAGE`；便携包只给下载链接。对真实的 v1.0.5 Release 跑通过“查版本、下载、验签、验哈希”，安装和重启这一步没有实测。**换发布密钥或改安装包文件名时要同步改 `lib/update/`**，否则老客户端会拒绝更新。
 
 1.0.10（`1.0.10+12`，2026-11-15，PR #47）：
 
@@ -79,7 +79,7 @@
 
 - `v1.0.1` 已发布；`v1.0.0` 标签因发布流程问题未产出 Release，保留不动。1.0.2 / 1.0.3 都等用户确认后再打 tag，不要由 Agent 打 tag 或发版。Windows 安装包未签名，需按文档通过 SmartScreen。
 - 直传的遗留（见 `docs/file-direct.md` 文末）：断点续传、暂停/继续、接收前磁盘空间检查、多通道并行。同一时刻仍只能进行一次直传（第二个文件会 `busy`）。
-- 「关于」对话框会显示运行时版本，并给出 GitHub Releases 下载地址，但不会自动检查是否有新版本。
+- 「关于」对话框会显示运行时版本，并给出 GitHub Releases 下载地址，有新版本时联系人页顶部会提示，点开就是「关于」。
 - 语音：请在 Ubuntu↔Windows 上再打一通，对照通话条诊断判断是发送还是 Windows 播放问题。同时确认：第二次启动会唤起已有窗口；点关闭进托盘，顶栏托盘图标左/右键能看到「显示」「退出」，Dock 右键也有这两项，「退出」会真正结束进程；隐藏时来信会闪任务栏；联系人未读角标；Ctrl+V 粘贴图片会当文件发出并在气泡里显示缩略图；联系人页右上角「关于」能看到版本和下载链接。
 - 远端有两个已合并的分支没删：`chore/retire-agent-pipeline`、`feat/file-relay-foundation`，留给用户处理。
 

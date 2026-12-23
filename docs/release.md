@@ -102,5 +102,5 @@ iscc /DMyAppVersion=1.0.0 packaging\windows\installer.iss
 ## 本流程不覆盖的事
 
 - 不会自动部署 Cloudflare Worker，也不会创建云资源。
-- 应用内检查更新尚未实现；用户需自己到 GitHub Releases 下载。
+- 应用只会提示有新版本，不会自己下载安装；便携包用户要自己到 GitHub Releases 下载。
 - 不会替你打 tag，也不会在未配置密钥时静默发布。

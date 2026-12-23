@@ -93,7 +93,7 @@ WebRTC 数据通道是可靠、有序的，标签为 `whisper-file`。一条密�
 {"t":"abort"}
 ```
 
-- 数据通道打开且路径检查通过后，接收方用 `FileReceiver.nextIndex`（可能因已有 `.part` 而不是 0）发 `start`。
+- 数据通道打开且路径检查通过后，接收方用 `FileReceiver.nextIndex`（可能因已有同一份内容的 `.part` 而不是 0）发 `start`。
 - 发送方从 `next` 起逐块 `sealChunk`，把密文按 16 KiB 分片发送；每块收齐并写入后接收方回 `ack`。发送方等到这块的 `ack` 再发下一块（内存里只有一块）。
 - 源文件在发送过程中读不了或大小变了：发送方发 `abort`，失败原因 `changed`。
 - 某一块认证失败或长度不对：接收方不写入、`nextIndex` 不变，发 `fail(corrupt)`，删除临时文件，失败原因 `corrupt`。

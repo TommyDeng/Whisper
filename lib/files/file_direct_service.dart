@@ -126,27 +126,12 @@ class FileDirectService {
         )) {
       throw const FileTransferException('busy');
     }
-    final size = await file.length();
-    if (size > FileCipher.maxDirectFileBytes) {
-      throw const FileTransferException('too-large-direct');
-    }
-    final keys = FileKeys.random();
-    final hash = await FileCipher.hashFile(file);
-    _throwIfCancelled(cancel);
-    final offer = FileOffer(
-      fileId: FileOffer.newFileId(),
-      name: p.basename(file.path),
-      size: size,
-      keys: keys,
-      hash: hash,
-      via: FileTransferVia.direct,
-    );
-
+    // 先占住再算哈希：大文件要算很久，这期间再发一个或接受来传都应当得到 busy，
+    // 取消也要立刻生效。
     final live = _Live(
       contact: contact,
       xferId: MessageCodec.newMessageId(),
       outgoing: true,
-      offer: offer,
       source: file,
       cancel: cancel,
       onProgress: onProgress,
@@ -154,12 +139,32 @@ class FileDirectService {
     _live = live;
 
     try {
+      final size = await file.length();
+      if (size > FileCipher.maxDirectFileBytes) {
+        throw const FileTransferException('too-large-direct');
+      }
+      final hash = await FileCipher.hashFile(
+        file,
+        onRead: () => _throwIfStopped(live),
+      );
+      _throwIfStopped(live);
+      final offer = FileOffer(
+        fileId: FileOffer.newFileId(),
+        name: p.basename(file.path),
+        size: size,
+        keys: FileKeys.random(),
+        hash: hash,
+        via: FileTransferVia.direct,
+      );
+      live.offer = offer;
+
       final link = createLink();
       live.link = link;
       _listenLink(live);
       final sdp = await link.createOffer();
-      _throwIfCancelled(cancel);
+      _throwIfStopped(live);
       live.localReady = true;
+      live.offerSent = true;
       final id = await transport.send(
         contact,
         FileDirectSignal.offer(live.xferId, sdp, offer).encode(),
@@ -651,6 +656,11 @@ class FileDirectService {
     }
   }
 
+  void _throwIfStopped(_Live live) {
+    _throwIfCancelled(live.cancel);
+    if (live.failed != null) throw live.failed!;
+  }
+
   void _armOfferTimer(_Live live) {
     live.offerTimer?.cancel();
     live.offerTimer = Timer(offerTimeout, () {
@@ -677,7 +687,7 @@ class FileDirectService {
 
   Future<void> _dropReceiver(_Live live, {required bool deletePart}) async {
     final receiver = live.receiver;
-    final partPath = receiver == null ? null : '${receiver.target.path}.part';
+    final part = receiver?.part;
     live.receiver = null;
     if (receiver != null) {
       try {
@@ -688,9 +698,8 @@ class FileDirectService {
         }
       } catch (_) {}
     }
-    if (deletePart && partPath != null) {
+    if (deletePart && part != null) {
       try {
-        final part = File(partPath);
         if (await part.exists()) await part.delete();
       } catch (_) {}
     }
@@ -721,7 +730,9 @@ class FileDirectService {
     live.connectTimer?.cancel();
     live.progressTimer?.cancel();
     _rememberEnded(live.xferId);
-    if (sendEnd && reason != null) {
+    // 还没发过 offer 的呼出，对方不知道有这回事，不用通知
+    final peerKnows = !live.outgoing || live.offerSent;
+    if (sendEnd && reason != null && peerKnows) {
       try {
         if (live.link != null) {
           try {
@@ -804,7 +815,7 @@ class _Live {
     required this.contact,
     required this.xferId,
     required this.outgoing,
-    required this.offer,
+    this.offer,
     this.source,
     this.cancel,
     this.onProgress,
@@ -814,7 +825,9 @@ class _Live {
   final Contact contact;
   final String xferId;
   final bool outgoing;
-  final FileOffer? offer;
+
+  /// 呼出时先算完哈希才有。
+  FileOffer? offer;
   final File? source;
   final CancelToken? cancel;
   final TransferProgress? onProgress;
@@ -824,6 +837,7 @@ class _Live {
   FileReceiver? receiver;
   File? saved;
   String? offerMessageId;
+  bool offerSent = false;
   String? remoteSdp;
   bool localReady = false;
   bool acceptDone = false;
