@@ -27,7 +27,14 @@ class LocalDatabase {
 
   /// 插入一条消息；msgId 已存在或收到过又删掉了时，什么都不做并返回 false。
   /// 收到的消息用它去重：中继在确认之前会重复投递同一条。
-  static Future<bool> insertMessageIfAbsent(StoredMessage msg) async {
+  ///
+  /// 给了 [contactId] 和 [receipt] 时，同一个事务里更新这个联系人的最近消息时间、写入要回的
+  /// 回执：少刷两次盘，也不会出现消息存了、回执却没存的情况（重投时已算重复，不会再补）。
+  static Future<bool> insertMessageIfAbsent(
+    StoredMessage msg, {
+    String? contactId,
+    ({String msgId, String payload})? receipt,
+  }) async {
     final db = await database;
     return db.transaction((txn) async {
       final existing = await txn.query(
@@ -47,6 +54,22 @@ class LocalDatabase {
       );
       if (deleted.isNotEmpty) return false;
       await txn.insert('messages', msg.toMap());
+      if (contactId != null) {
+        await txn.update(
+          'contacts',
+          {'lastMessageTime': msg.timestamp},
+          where: 'deviceId = ?',
+          whereArgs: [contactId],
+        );
+      }
+      if (receipt != null) {
+        await txn.insert('outbox', {
+          'msgId': receipt.msgId,
+          'sessionId': msg.sessionId,
+          'payload': receipt.payload,
+          'createdAt': DateTime.now().millisecondsSinceEpoch,
+        });
+      }
       return true;
     });
   }

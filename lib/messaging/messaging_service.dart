@@ -383,8 +383,13 @@ class MessagingService {
   Future<List<ChatMessage>> messages(Contact contact) async {
     final stored = await LocalDatabase.getSessionMessages(contact.sessionId);
     final result = <ChatMessage>[];
+    var opened = 0;
     for (final message in stored) {
       final isSent = message.direction == 'sent';
+      // 第一次打开很长的会话要解密很多条：每解一批让界面画一帧
+      if (!_plaintext.containsKey(message.msgId) && ++opened % 100 == 0) {
+        await Future<void>.delayed(Duration.zero);
+      }
       final plain = await _read(contact, message);
       result.add(
         ChatMessage(
@@ -668,6 +673,13 @@ class MessagingService {
     if (plain == null) return;
     final isFile = plain.file != null;
 
+    // 只有新插入的消息才回 delivered 回执。先写 outbox 再发，重启也不会丢。
+    final receipt = await _sealReceipt(
+      contact,
+      ChatContent.receipt(ChatContent.receiptDelivered, [
+        message.id,
+      ], sentAt: DateTime.now().millisecondsSinceEpoch),
+    );
     final inserted = await LocalDatabase.insertMessageIfAbsent(
       StoredMessage(
         msgId: message.id,
@@ -679,27 +691,11 @@ class MessagingService {
         direction: 'received',
         burnAfterRead: content.burn && !isFile, // 文件消息不支持阅后即焚
       ),
+      contactId: contact.deviceId,
+      receipt: receipt,
     );
     if (!inserted) return;
     _plaintext[message.id] = plain;
-    await ContactStore.updateContactLastMessageTime(
-      contact.deviceId,
-      message.ts,
-    );
-
-    // 只有新插入的消息才回 delivered 回执。先写 outbox 再发，重启也不会丢。
-    final receipt = await _sealReceipt(
-      contact,
-      ChatContent.receipt(ChatContent.receiptDelivered, [
-        message.id,
-      ], sentAt: DateTime.now().millisecondsSinceEpoch),
-    );
-    await LocalDatabase.insertOutbox(
-      msgId: receipt.msgId,
-      sessionId: contact.sessionId,
-      payload: receipt.payload,
-      createdAt: DateTime.now().millisecondsSinceEpoch,
-    );
     if (identical(_sessions[contact.sessionId], session)) _trySend(contact.sessionId, receipt);
     if (!_incomingChat.isClosed) {
       _incomingChat.add((

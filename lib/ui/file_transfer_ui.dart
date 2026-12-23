@@ -295,6 +295,10 @@ class FileUploadTile extends StatelessWidget {
   }
 }
 
+/// 聊天气泡里图片的最大显示尺寸（逻辑像素）。
+const double _imageWidth = 280;
+const double _imageHeight = 320;
+
 /// 文件消息气泡的正文（外层对齐和发送状态由 [ChatBubble] 负责）。
 class FileMessageBody extends StatelessWidget {
   const FileMessageBody({
@@ -353,6 +357,7 @@ class FileMessageBody extends StatelessWidget {
 
     // 已经在本机的图片只显示图片本身，不再带文件名、大小和「已保存」。
     if (showImage) {
+      final pixelRatio = MediaQuery.devicePixelRatioOf(context);
       return GestureDetector(
         onTap: () => showChatImagePreview(
           context,
@@ -369,9 +374,18 @@ class FileMessageBody extends StatelessWidget {
         child: ClipRRect(
           borderRadius: AppTheme.corners,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 280, maxHeight: 320),
-            child: Image.file(
-              File(localPath!),
+            constraints: const BoxConstraints(
+              maxWidth: _imageWidth,
+              maxHeight: _imageHeight,
+            ),
+            child: Image(
+              // 按气泡大小解码：原图解出来一张就能占几十到上百 MB 内存
+              image: ResizeImage(
+                FileImage(File(localPath!)),
+                width: (_imageWidth * pixelRatio).ceil(),
+                height: (_imageHeight * pixelRatio).ceil(),
+                policy: ResizeImagePolicy.fit,
+              ),
               fit: BoxFit.contain,
               errorBuilder: (context, error, stack) => Text(
                 '无法显示图片：$name',

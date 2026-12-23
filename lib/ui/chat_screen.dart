@@ -1110,6 +1110,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final file = message.file;
     if (file != null) {
           final path = _localPaths[message.id];
+          final missing = _pathMissing(path);
           final download = _files.downloadState(message.id);
           return Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -1123,7 +1124,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 isSent: message.isSent,
                 isDirect: file.isDirect,
                 localPath: path,
-                localMissing: _pathMissing(path),
+                localMissing: missing,
                 downloadDone: download?.done,
                 downloadTotal: download?.total,
                 downloadError: download?.error,
@@ -1143,7 +1144,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 onDismiss: download != null && download.failed
                     ? () => _files.cancel(download.id)
                     : null,
-                onReveal: path != null && !_pathMissing(path)
+                onReveal: path != null && !missing
                     ? () => unawaited(_reveal(path))
                     : null,
                 onCopyImage: path != null
@@ -1152,7 +1153,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 onSaveImage: path != null
                     ? () => unawaited(_saveImage(path, file.safeName))
                     : null,
-                onOpen: path != null && !_pathMissing(path)
+                onOpen: path != null && !missing
                     ? () => unawaited(_openFile(path))
                     : null,
               ),

@@ -1,9 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:whisper/app_services.dart';
@@ -219,6 +221,51 @@ void main() {
       expect(find.text('whisper-paste-1.png'), findsNothing);
       expect(find.text('已保存'), findsNothing);
       expect(find.byIcon(Icons.insert_drive_file_outlined), findsNothing);
+    });
+
+    testWidgets('大图按气泡大小解码，显示尺寸不变', (tester) async {
+      final dir = Directory.systemTemp.createTempSync('whisper_img_');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      Future<void> check(int width, int height, Size shown) async {
+        final path = '${dir.path}/$width-$height.png';
+        await tester.runAsync(() async {
+          final recorder = ui.PictureRecorder();
+          Canvas(recorder).drawRect(
+            Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()),
+            Paint(),
+          );
+          final picture = await recorder.endRecording().toImage(width, height);
+          final png = await picture.toByteData(format: ui.ImageByteFormat.png);
+          File(path).writeAsBytesSync(png!.buffer.asUint8List());
+        });
+        await tester.pumpWidget(
+          _wrap(
+            Center(
+              child: FileMessageBody(
+                name: 'photo.png',
+                size: 2048,
+                isSent: false,
+                localPath: path,
+              ),
+            ),
+          ),
+        );
+        final render = tester.renderObject<RenderImage>(find.byType(RawImage));
+        for (var i = 0; render.image == null && i < 100; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        final ratio = tester.view.devicePixelRatio;
+        expect(render.size, shown);
+        expect(render.image!.width, lessThanOrEqualTo((280 * ratio).ceil()));
+        expect(render.image!.height, lessThanOrEqualTo((320 * ratio).ceil()));
+      }
+
+      await check(2800, 1400, const Size(280, 140));
+      await check(1000, 4000, const Size(80, 320));
+      await check(100, 50, const Size(100, 50)); // 小图不放大
     });
 
     testWidgets('图片气泡右键菜单可以复制和另存', (tester) async {

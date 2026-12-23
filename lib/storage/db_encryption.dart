@@ -49,6 +49,8 @@ class DbEncryption {
     _check(key);
     final db = await openDatabase(path, singleInstance: false);
     try {
+      // WAL 模式下不能 rekey
+      await db.rawQuery('PRAGMA journal_mode = DELETE');
       await db.rawQuery("PRAGMA rekey = '$key'");
     } finally {
       await db.close();
