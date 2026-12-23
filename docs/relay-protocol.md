@@ -10,8 +10,8 @@
 
 - 帧长度超过 `MAX_FRAME_CHARS` → 回复 `{"type":"error","error":"too-large"}`。
 - 不是合法 JSON → `{"type":"error","error":"invalid-json"}`；不是 JSON 对象 → `error: "expected-object"`；`type` 不认识 → `error: "unknown-type"`。
-- `{"type":"ping"}` → 回复 `{"type":"pong"}`。
-- 限速：每条连接在 `RATE_LIMIT_WINDOW_MS` 窗口内最多处理 `RATE_LIMIT_MAX_FRAMES` 帧（ping 也计数）；超出的帧不处理，回复 `{"type":"error","error":"rate-limited"}`（不说是哪一帧）。客户端把发送速率压在限速以内，超出的排队；仍被限速时停一个窗口，再重发没确认的消息和最近的 `ack`。
+- `{"type":"ping"}` → 回复 `{"type":"pong"}`。会话连接上由平台直接自动回复（`setWebSocketAutoResponse`），不唤醒休眠的 DO，也不计入限速；只认和这串文本一字不差的帧，客户端不能加字段或改写法。
+- 限速：每条连接在 `RATE_LIMIT_WINDOW_MS` 窗口内最多处理 `RATE_LIMIT_MAX_FRAMES` 帧（平台自动回复的 ping 不计数，其它帧包括格式错误的都计数）；超出的帧不处理，回复 `{"type":"error","error":"rate-limited"}`（不说是哪一帧）。客户端把发送速率压在限速以内，超出的排队；仍被限速时停一个窗口，再重发没确认的消息和最近的 `ack`。
 - 出错不断开连接（除非下文明确说要关闭）。
 - 使用 WebSocket Hibernation API（`ctx.acceptWebSocket`、`webSocketMessage`、`webSocketClose`、`webSocketError`），连接的身份信息放在 `serializeAttachment` 里，不能只放内存。
 - 不写任何日志（不 `console.log` payload、ID、IP）。
@@ -50,9 +50,10 @@
 
 ### 存储与过期
 
-- 队列用 DO 的 KV 存储，键 `q:<接收方 peer>:<12 位零填充的递增序号>`，值 `{ "id": string, "payload": string, "ts": number }`。序号从 1 开始递增，计数器另存（键名自定，不以 `q:` 开头）。投递时按 `q:<peer>:` 前缀 `list`，键序即入队顺序。
+- 队列用 DO 的 KV 存储，键 `q:<接收方 peer>:<12 位零填充的递增序号>`，值 `{ "id": string, "payload": string, "ts": number }`。序号从 1 开始递增，计数器另存在 `seq:<peer>`。投递时按 `q:<peer>:` 前缀 `list`，键序即入队顺序。
 - 消息保留到被 `ack`，最长 `OFFLINE_TTL_MS`（7 天）。用 `isExpired(ts, Date.now())` 判断；过期消息不投递，并从存储中删除。
-- 清理时机：每次有连接接入时清理该 DO 的过期消息；另外用 alarm 兜底——队列非空时保证有一个不晚于“最早一条消息过期时刻”的 alarm，`alarm()` 里删除过期消息，仍有剩余则重新设置。
+- 清理时机：每次有连接接入时清理该 DO 的过期消息；另外用 alarm 兜底——队列非空时保证有一个不晚于“最早一条消息过期时刻”的 alarm，`alarm()` 里删除过期消息，仍有剩余则重新设置。队列清空时不取消 alarm，到时没东西可清就不再设。
+- 内存里有一份“消息 ID → 存储键”的索引，收发每一帧时不用扫存储；它只是缓存，休眠后从存储重建，连接接入和 `alarm()` 时也会重建。
 - 未确认的消息在接收方每次重连时都会再次投递，客户端按 `id` 去重。
 
 ## 二、配对 InviteDO

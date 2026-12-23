@@ -249,7 +249,7 @@ Authorization: Whisper <sessionId> <peer>
 
 - 第一次成功的 `PUT` 把该 `fileId` 绑定到凭据里的 `sessionId`（绑定记在 R2 对象 `<fileId>/owner` 上，不是块序号，客户端不能把它当块下载）。
 - 之后这个 `fileId` 的 `PUT` / `GET` / `DELETE`，只有同一个会话的两个 peer（`a` 或 `b`）可以做。对方下载时用自己的 `peer`，但 `sessionId` 相同。
-- 绑定在 `DELETE` 时一起删掉。绑定对象过期（与块相同，上传满 7 天）后按未绑定处理，该 `fileId` 可以重新绑定。
+- 绑定在 `DELETE` 时一起删掉。绑定不随每一块刷新，超过 `OWNER_REFRESH_MS`（1 小时）没刷新时，下一次成功的 `PUT` 才重写它；所以绑定的有效期比块多 1 小时，满 7 天零 1 小时后按未绑定处理，该 `fileId` 可以重新绑定。
 
 校验顺序：先 `fileId`，再 `index`，再方法，然后鉴权，最后才读请求体、查绑定、执行配额与写入。方法和路径不匹配时仍返回 `405`，即使没有凭据。
 

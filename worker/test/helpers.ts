@@ -62,9 +62,12 @@ export class Client {
     this.ws.send(typeof frame === "string" ? frame : JSON.stringify(frame));
   }
 
-  /** 发 ping，并断言紧接着收到的数据帧就是 pong（即此前没有别的数据帧在路上）。 */
+  /**
+   * 发 ping，并断言紧接着收到的数据帧就是 pong（即此前没有别的数据帧在路上）。
+   * 多带一个字段，让 DO 自己处理：平台的自动回复可能插到还没处理完的帧前面。
+   */
   async expectNothingPending(): Promise<void> {
-    this.send({ type: "ping" });
+    this.send({ type: "ping", probe: true });
     const frame = await this.nextData();
     if (frame.type !== "pong") {
       throw new Error(`expected pong, got ${JSON.stringify(frame)}`);

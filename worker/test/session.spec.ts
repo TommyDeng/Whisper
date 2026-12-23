@@ -4,6 +4,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import {
   MAX_PAYLOAD_CHARS,
+  MAX_QUEUED_PER_PEER,
   OFFLINE_TTL_MS,
   RATE_LIMIT_MAX_FRAMES,
   isExpired,
@@ -269,15 +270,15 @@ describe("session relay", () => {
     const a = await session(id, "a");
     await a.next();
     const total = RATE_LIMIT_MAX_FRAMES + 10;
-    for (let i = 0; i < total; i += 1) a.send({ type: "ping" });
-    let pongs = 0;
+    for (let i = 0; i < total; i += 1) a.send({ type: "nope" });
+    let handled = 0;
     let limited = 0;
     for (let i = 0; i < total; i += 1) {
       const frame = await a.next();
-      if (frame.type === "pong") pongs += 1;
-      else if (frame.type === "error" && frame.error === "rate-limited") limited += 1;
+      if (frame.error === "unknown-type") handled += 1;
+      else if (frame.error === "rate-limited") limited += 1;
     }
-    expect(pongs).toBe(RATE_LIMIT_MAX_FRAMES);
+    expect(handled).toBe(RATE_LIMIT_MAX_FRAMES);
     expect(limited).toBe(10);
     a.close();
   });
@@ -286,12 +287,98 @@ describe("session relay", () => {
     const a = await session(randomId(), "a");
     await a.next();
     for (let i = 0; i < RATE_LIMIT_MAX_FRAMES; i += 1) a.send(i % 2 === 0 ? "{" : { type: "nope" });
-    a.send({ type: "ping" });
+    a.send({ type: "nope" });
     for (let i = 0; i < RATE_LIMIT_MAX_FRAMES; i += 1) {
       expect(await a.next()).toMatchObject({ type: "error", error: i % 2 === 0 ? "invalid-json" : "unknown-type" });
     }
     expect(await a.next()).toEqual({ type: "error", error: "rate-limited" });
     a.close();
+  });
+
+  it("answers heartbeats even when the connection is rate-limited", async () => {
+    const a = await session(randomId(), "a");
+    await a.next();
+    for (let i = 0; i <= RATE_LIMIT_MAX_FRAMES; i += 1) a.send({ type: "nope" });
+    for (let i = 0; i <= RATE_LIMIT_MAX_FRAMES; i += 1) await a.next();
+    // 必须和客户端发的文本一字不差，否则平台不会自动回复
+    a.send('{"type":"ping"}');
+    expect(await a.next()).toEqual({ type: "pong" });
+    a.close();
+  });
+
+  it("enforces the queue limit and frees a slot on ack", async () => {
+    const id = randomId();
+    await runInDurableObject(stubOf(id), async (_instance, state) => {
+      for (let start = 1; start <= MAX_QUEUED_PER_PEER; start += 100) {
+        const batch: Record<string, unknown> = {};
+        for (let seq = start; seq < start + 100; seq += 1) {
+          batch[`q:b:${String(seq).padStart(12, "0")}`] = { id: `m${seq}`, payload: "x", ts: Date.now() };
+        }
+        await state.storage.put(batch);
+      }
+      await state.storage.put("seq:b", MAX_QUEUED_PER_PEER);
+    });
+    const a = await session(id, "a");
+    await a.next();
+    a.send({ type: "msg", id: "extra", payload: "y" });
+    expect(await a.nextData()).toEqual({ type: "error", error: "queue-full", id: "extra" });
+    a.send({ type: "msg", id: "m7", payload: "x" });
+    expect(await a.nextData()).toEqual({ type: "stored", id: "m7" });
+
+    const b = await session(id, "b");
+    await b.next();
+    for (let seq = 1; seq <= MAX_QUEUED_PER_PEER; seq += 1) {
+      expect(await b.next()).toMatchObject({ type: "msg", id: `m${seq}` });
+    }
+    b.send({ type: "ack", id: "m7" });
+    expect(await a.nextData()).toEqual({ type: "delivered", id: "m7" });
+    a.send({ type: "msg", id: "extra", payload: "y" });
+    expect(await a.nextData()).toEqual({ type: "stored", id: "extra" });
+    expect(await b.nextData()).toMatchObject({ type: "msg", id: "extra" });
+    a.close();
+    b.close();
+  });
+
+  it("removes more expired messages than one storage call can delete", async () => {
+    const id = randomId();
+    const stub = stubOf(id);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const ts = Date.now() - OFFLINE_TTL_MS - 1000;
+      for (let seq = 1; seq <= 300; seq += 1) {
+        await state.storage.put(`q:a:${String(seq).padStart(12, "0")}`, { id: `m${seq}`, payload: "x", ts });
+      }
+    });
+    const b = await session(id, "b");
+    await b.next();
+    const left = await runInDurableObject(stub, async (_instance, state) => ({
+      entries: (await state.storage.list({ prefix: "q:" })).size,
+      alarm: await state.storage.getAlarm(),
+    }));
+    expect(left).toEqual({ entries: 0, alarm: null });
+    b.close();
+  });
+
+  it("keeps the alarm at the oldest message and sets it again for what is left", async () => {
+    const id = randomId();
+    const stub = stubOf(id);
+    const a = await session(id, "a");
+    await a.next();
+    const alarmOf = () => runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
+    a.send({ type: "msg", id: "m1", payload: "x" });
+    await a.nextData();
+    const first = await alarmOf();
+    a.send({ type: "msg", id: "m2", payload: "x" });
+    await a.nextData();
+    expect(await alarmOf()).toBe(first);
+    // alarm 提前触发也不会删没过期的，并为剩下的重新设好
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await alarmOf()).toBe(first);
+    const b = await session(id, "b");
+    await b.next();
+    expect(await b.next()).toMatchObject({ id: "m1" });
+    expect(await b.next()).toMatchObject({ id: "m2" });
+    a.close();
+    b.close();
   });
 
   it("drops expired messages when a peer connects", async () => {
