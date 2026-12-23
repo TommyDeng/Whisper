@@ -4,6 +4,15 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whisper/session/rtc_config.dart';
 
+const _blank = {'urls': '', 'username': '', 'credential': ''};
+const _stun = {'urls': defaultStunUrl, 'username': '', 'credential': ''};
+
+/// 前几项是 [servers]，其余位置是空的，一共 8 项。
+List<Map<String, dynamic>> _slots(List<Map<String, dynamic>> servers) => [
+  ...servers,
+  for (var i = servers.length; i < 8; i++) _blank,
+];
+
 void main() {
   group('parseTurnServers', () {
     test('只取带凭据的 TURN 服务器', () {
@@ -76,9 +85,7 @@ void main() {
         signalingUrl: 'http://127.0.0.1:${server.port}',
       );
       expect(hits, 0);
-      expect(config['iceServers'], [
-        {'urls': defaultStunUrl},
-      ]);
+      expect(config['iceServers'], _slots([_stun]));
     });
 
     test('带会话身份时请求带 Authorization，并把 TURN 加进 iceServers', () async {
@@ -93,7 +100,16 @@ void main() {
             'ok': true,
             'iceServers': [
               {
-                'urls': ['turn:turn.example:3478'],
+                // Cloudflare 文档里的顺序
+                'urls': [
+                  'stun:turn.example:3478',
+                  'turn:turn.example:3478?transport=udp',
+                  'turn:turn.example:3478?transport=tcp',
+                  'turns:turn.example:5349?transport=tcp',
+                  'turn:turn.example:443?transport=udp',
+                  'turn:turn.example:80?transport=tcp',
+                  'turns:turn.example:443?transport=tcp',
+                ],
                 'username': 'user',
                 'credential': 'pass',
               },
@@ -110,13 +126,50 @@ void main() {
         peer: 'b',
       );
       expect(authorization, 'Whisper AAAAAAAAAAAAAAAAAAAAAA b');
-      expect(config['iceServers'], [
-        {'urls': defaultStunUrl},
-        {
-          'urls': ['turn:turn.example:3478'],
-          'username': 'user',
-          'credential': 'pass',
-        },
+      // 桌面端插件一项只认一个地址：UDP 和最后的 TLS 各占一项
+      expect(
+        config['iceServers'],
+        _slots([
+          _stun,
+          {
+            'urls': 'turn:turn.example:3478?transport=udp',
+            'username': 'user',
+            'credential': 'pass',
+          },
+          {
+            'urls': 'turns:turn.example:443?transport=tcp',
+            'username': 'user',
+            'credential': 'pass',
+          },
+        ]),
+      );
+    });
+
+    test('服务器再多也不超过插件的 8 个位置', () {
+      final many = [
+        for (var i = 0; i < 12; i++) {'urls': 'stun:s$i.example:3478'},
+      ];
+      expect(fillIceServerSlots(many), hasLength(8));
+    });
+  });
+
+  group('splitTurnServer', () {
+    List<Object?> pick(List<String> urls) => [
+      for (final server in splitTurnServer({
+        'urls': urls,
+        'username': 'u',
+        'credential': 'c',
+      }))
+        server['urls'],
+    ];
+
+    test('只有一种地址时只用一项', () {
+      expect(pick(['turn:a:3478']), ['turn:a:3478']);
+      expect(pick(['turn:a:1?transport=udp', 'turn:a:2?transport=udp']), [
+        'turn:a:1?transport=udp',
+      ]);
+      expect(pick(['turn:a:80?transport=tcp', 'turns:a:443?transport=tcp']), [
+        'turns:a:443?transport=tcp',
       ]);
     });
   });
