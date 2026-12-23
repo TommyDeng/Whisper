@@ -1,9 +1,13 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whisper/contact/contact.dart';
 import 'package:whisper/files/file_cipher.dart';
+import 'package:whisper/files/file_direct_link.dart';
+import 'package:whisper/files/file_direct_protocol.dart';
 import 'package:whisper/files/file_direct_service.dart';
 import 'package:whisper/files/file_offer.dart';
 import 'package:whisper/files/file_relay_transfer.dart';
@@ -212,6 +216,143 @@ void main() {
       expectLater(received, throwsA(isA<Exception>())),
     ]);
     expect(await target.exists(), isFalse);
+  });
+
+  group('几块同时在途', () {
+    const latency = Duration(milliseconds: 10);
+
+    /// 传一个 [chunks] 块的文件，返回途中最多有几块已发出、还没收到 ack。
+    Future<int> transfer(int chunks) async {
+      links.latency = latency;
+      final file = await source('big.bin', chunks * FileCipher.chunkSize - 7);
+      final target = File('${dir.path}/saved.bin');
+      var sentChunks = 0;
+      var most = 0;
+      links.alice.onBinary = (bytes) {
+        final frame = ByteData.sublistView(bytes);
+        if (frame.getUint32(8) != 0) return;
+        expect(frame.getUint32(4), sentChunks, reason: '按顺序发');
+        sentChunks++;
+        final acked = links.bob.texts.where((t) => t.contains('"ack"')).length;
+        most = max(most, sentChunks - acked);
+      };
+      final up = <int>[];
+      final sent = alice.send(
+        contact: aliceView,
+        file: file,
+        onProgress: (done, _) => up.add(done),
+      );
+      await _until(() => bob.incoming(bobView.sessionId).isNotEmpty, what: '来传');
+      final down = <int>[];
+      final saved = await bob.accept(
+        bob.incoming(bobView.sessionId).single.id,
+        target,
+        onProgress: (done, _) => down.add(done),
+      );
+      await sent;
+      expect(await saved!.readAsBytes(), await file.readAsBytes());
+      final size = await file.length();
+      final steps = [
+        for (var i = 1; i < chunks; i++) i * FileCipher.chunkSize,
+        size,
+      ];
+      expect(up.where((done) => done > 0), steps);
+      expect(down.where((done) => done > 0), steps);
+      return most;
+    }
+
+    test('不等 ack 就接着发，但不超过对方允许的块数', () async {
+      expect(await transfer(9), FileDirectProtocol.window);
+    });
+
+    test('对方是旧版（start 里没有 win）：一块一块来', () async {
+      links.bob.rewriteText = (text) => text.replaceFirst(',"win":4', '');
+      expect(await transfer(4), 1);
+      expect(links.bob.texts.first, contains('"win":4'));
+    });
+
+    test('中间一块坏了：双方都是 corrupt，只报一次，不留文件', () async {
+      final file = await source('big.bin', 6 * FileCipher.chunkSize);
+      final target = File('${dir.path}/saved.bin');
+      links.alice.onBinary = (bytes) {
+        final frame = ByteData.sublistView(bytes);
+        if (frame.getUint32(4) == 2 && frame.getUint32(8) == 0) bytes[20] ^= 1;
+      };
+      final sent = alice.send(contact: aliceView, file: file);
+      await _until(() => bob.incoming(bobView.sessionId).isNotEmpty, what: '来传');
+      final received = bob.accept(
+        bob.incoming(bobView.sessionId).single.id,
+        target,
+      );
+      final corrupt = throwsA(
+        isA<FileTransferException>().having((e) => e.code, 'code', 'corrupt'),
+      );
+      await Future.wait([
+        expectLater(sent, corrupt),
+        expectLater(received, corrupt),
+      ]);
+      expect(links.bob.texts.where((t) => t.contains('"fail"')), hasLength(1));
+      expect(await target.exists(), isFalse);
+      expect(await partOf(target).exists(), isFalse);
+    });
+
+    test('对方不等 ack 一直发：以 failed 结束，不会无限占内存', () async {
+      final file = await source('big.bin', 8 * FileCipher.chunkSize);
+      links.alice.onBinary = (_) {
+        links.alice.onBinary = null;
+        final junk = Uint8List(FileCipher.chunkSize + FileCipher.tagLength);
+        for (var i = 0; i <= FileDirectProtocol.window; i++) {
+          for (final frame in FileDirectProtocol.fragments(i, junk)) {
+            links.alice.inject(FileLinkMessage.binary(frame));
+          }
+        }
+      };
+      final sent = alice.send(contact: aliceView, file: file);
+      await _until(() => bob.incoming(bobView.sessionId).isNotEmpty, what: '来传');
+      final received = bob.accept(
+        bob.incoming(bobView.sessionId).single.id,
+        File('${dir.path}/saved.bin'),
+      );
+      await Future.wait([
+        expectLater(sent, throwsA(isA<FileTransferException>())),
+        expectLater(
+          received,
+          throwsA(
+            isA<FileTransferException>().having((e) => e.code, 'code', 'failed'),
+          ),
+        ),
+      ]);
+    });
+
+    test('写盘途中取消：双方正常结束，临时文件停在整块，可以马上再传', () async {
+      links.latency = latency;
+      final file = await source('big.bin', 8 * FileCipher.chunkSize);
+      final target = File('${dir.path}/saved.bin');
+      final sent = alice.send(contact: aliceView, file: file);
+      await _until(() => bob.incoming(bobView.sessionId).isNotEmpty, what: '来传');
+      final cancel = CancelToken();
+      final received = bob.accept(
+        bob.incoming(bobView.sessionId).single.id,
+        target,
+        cancel: cancel,
+        onProgress: (done, _) {
+          if (done == 2 * FileCipher.chunkSize) bob.cancelActive();
+        },
+      );
+      await Future.wait([
+        expectLater(sent, throwsA(isA<FileTransferException>())),
+        expectLater(received, throwsA(isA<TransferCancelled>())),
+      ]);
+      final kept = await partOf(target).length();
+      expect(kept % FileCipher.chunkSize, 0);
+      expect(kept, greaterThanOrEqualTo(2 * FileCipher.chunkSize));
+
+      links = FakeLinkPair();
+      final again = alice.send(contact: aliceView, file: file);
+      await _until(() => bob.incoming(bobView.sessionId).isNotEmpty, what: '来传');
+      bob.decline(bob.incoming(bobView.sessionId).single.id);
+      await expectLater(again, throwsA(isA<FileTransferException>()));
+    });
   });
 
   test('传输中断：失败为 network，接收端保留临时文件', () async {

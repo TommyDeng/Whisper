@@ -30,6 +30,10 @@ type Attachment = {
   replaced: boolean;
 };
 
+/** 某个接收方的队列在内存里的索引：消息 ID → 存储键，和最近用过的序号。 */
+type QueueIndex = { keys: Map<string, string>; lastSeq: number };
+
+const PEERS: readonly Peer[] = ["a", "b"];
 const COUNTER_PREFIX = "seq:";
 const QUEUE_PREFIX = "q:";
 const FILE_USAGE_KEY = "file-usage";
@@ -116,6 +120,17 @@ function allowFrame(ws: WebSocket): boolean {
 }
 
 export class SessionDO extends DurableObject<Env> {
+  // 只为省掉每帧扫一遍存储：休眠或重启后就没了，用到时从存储重建。
+  private readonly queues = new Map<Peer, QueueIndex>();
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // 心跳由平台直接回复，不唤醒休眠中的 DO。只认和客户端发的一字不差的文本。
+    ctx.setWebSocketAutoResponse(
+      new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'),
+    );
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     // 文件接口的内部记账请求，只由 Worker 通过 DO 绑定发起，不对外暴露。
@@ -160,8 +175,9 @@ export class SessionDO extends DurableObject<Env> {
     const otherOnline = this.onlinePeers(other).length > 0;
     sendJson(server, { type: "welcome", peer, peerOnline: otherOnline });
 
-    await this.purgeExpired(now);
-    for (const queued of await this.unackedQueue(peer, now)) {
+    const pending = await this.reloadQueues(now);
+    await this.purgeExpiredFileUsage(now);
+    for (const queued of pending[peer]) {
       sendJson(server, { type: "msg", id: queued.id, payload: queued.payload, ts: queued.ts });
     }
 
@@ -224,12 +240,13 @@ export class SessionDO extends DurableObject<Env> {
         sendJson(ws, { type: "error", error: "bad-id" });
         return;
       }
-      const removed = await this.deleteMessages(peer, id);
-      if (removed) {
-        await this.purgeExpired(Date.now());
-        for (const target of this.onlinePeers(otherPeer(peer))) {
-          sendJson(target, { type: "delivered", id });
-        }
+      const queue = await this.queueOf(peer);
+      const key = queue.keys.get(id);
+      if (key === undefined) return;
+      queue.keys.delete(id);
+      await this.ctx.storage.delete(key);
+      for (const target of this.onlinePeers(otherPeer(peer))) {
+        sendJson(target, { type: "delivered", id });
       }
       return;
     }
@@ -272,21 +289,24 @@ export class SessionDO extends DurableObject<Env> {
       return;
     }
 
-    await this.cleanExpired(now);
-    const queued = await this.queueEntries(other, now);
-    const duplicate = [...queued.values()].some((entry) => entry.id === id);
-    if (duplicate) {
+    const queue = await this.queueOf(other);
+    if (queue.keys.has(id)) {
       sendJson(ws, { type: "stored", id });
       return;
     }
-    if (queued.size >= MAX_QUEUED_PER_PEER) {
+    if (queue.keys.size >= MAX_QUEUED_PER_PEER) {
       sendJson(ws, { type: "error", error: "queue-full", id });
       return;
     }
 
-    const seq = await this.nextSequence(other);
-    await this.ctx.storage.put(this.queueKey(other, seq), { id, payload, ts: now });
-    await this.scheduleAlarm();
+    queue.lastSeq += 1;
+    const key = this.queueKey(other, queue.lastSeq);
+    queue.keys.set(id, key);
+    await this.ctx.storage.put({
+      [`${COUNTER_PREFIX}${other}`]: queue.lastSeq,
+      [key]: { id, payload, ts: now },
+    });
+    await this.ensureAlarm(now);
 
     sendJson(ws, { type: "stored", id });
     for (const target of this.onlinePeers(other)) {
@@ -317,7 +337,9 @@ export class SessionDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    await this.purgeExpired(Date.now());
+    const now = Date.now();
+    await this.reloadQueues(now);
+    await this.purgeExpiredFileUsage(now);
   }
 
   private onlinePeers(peer: Peer): WebSocket[] {
@@ -336,60 +358,54 @@ export class SessionDO extends DurableObject<Env> {
     return `${QUEUE_PREFIX}${peer}:${String(seq).padStart(12, "0")}`;
   }
 
-  private async nextSequence(peer: Peer): Promise<number> {
-    const key = `${COUNTER_PREFIX}${peer}`;
-    const current = await this.ctx.storage.get<number>(key);
-    const next = (typeof current === "number" && Number.isFinite(current) ? current : 0) + 1;
-    await this.ctx.storage.put(key, next);
-    return next;
+  /** 内存里有索引就直接用，没有就从存储重建。 */
+  private async queueOf(peer: Peer): Promise<QueueIndex> {
+    const cached = this.queues.get(peer);
+    if (cached) return cached;
+    await this.reloadQueues(Date.now());
+    return this.queues.get(peer)!;
   }
 
-  private async queueEntries(peer: Peer, now: number): Promise<Map<string, QueueMessage>> {
-    const entries = await this.ctx.storage.list<QueueMessage>({
-      prefix: `${QUEUE_PREFIX}${peer}:`,
-    });
-    const result = new Map<string, QueueMessage>();
-    for (const [key, value] of entries) {
-      if (isQueueMessage(value) && !isExpired(value.ts, now)) {
-        result.set(key, value);
+  /** 从存储重读两个方向的队列：删掉过期的，重建索引，返回剩下的消息（按入队顺序）。 */
+  private async reloadQueues(now: number): Promise<Record<Peer, QueueMessage[]>> {
+    const pending: Record<Peer, QueueMessage[]> = { a: [], b: [] };
+    const expired: string[] = [];
+    let earliest = Infinity;
+    for (const peer of PEERS) {
+      const prefix = `${QUEUE_PREFIX}${peer}:`;
+      const counter = await this.ctx.storage.get<number>(`${COUNTER_PREFIX}${peer}`);
+      const index: QueueIndex = {
+        keys: new Map(),
+        lastSeq: typeof counter === "number" && Number.isFinite(counter) ? counter : 0,
+      };
+      for (const [key, value] of await this.ctx.storage.list<QueueMessage>({ prefix })) {
+        if (!isQueueMessage(value)) continue;
+        if (isExpired(value.ts, now)) {
+          expired.push(key);
+          continue;
+        }
+        index.keys.set(value.id, key);
+        pending[peer].push(value);
+        earliest = Math.min(earliest, value.ts);
       }
+      this.queues.set(peer, index);
     }
-    return result;
-  }
-
-  private async unackedQueue(peer: Peer, now: number): Promise<QueueMessage[]> {
-    return [...(await this.queueEntries(peer, now)).values()];
-  }
-
-  private async deleteMessages(peer: Peer, id: string): Promise<boolean> {
-    let deleted = false;
-    const entries = await this.ctx.storage.list<QueueMessage>({
-      prefix: `${QUEUE_PREFIX}${peer}:`,
-    });
-    for (const [key, value] of entries) {
-      if (isQueueMessage(value) && value.id === id) {
-        await this.ctx.storage.delete(key);
-        deleted = true;
-      }
+    // 一次最多删 128 个键
+    for (let i = 0; i < expired.length; i += 128) {
+      await this.ctx.storage.delete(expired.slice(i, i + 128));
     }
-    return deleted;
+    if (Number.isFinite(earliest)) await this.ensureAlarm(earliest);
+    return pending;
   }
 
-  private async cleanExpired(now: number): Promise<void> {
-    const entries = await this.ctx.storage.list<QueueMessage>({ prefix: QUEUE_PREFIX });
-    const deletions: Promise<unknown>[] = [];
-    for (const [key, value] of entries) {
-      if (isQueueMessage(value) && isExpired(value.ts, now)) {
-        deletions.push(this.ctx.storage.delete(key));
-      }
+  /**
+   * 保证有一个不晚于 storedAt 那条消息过期时刻的 alarm。消息按时间先后入队，已经设好的
+   * 只会更早，不用改；确认完也不取消，到时没东西可清就不再设。
+   */
+  private async ensureAlarm(storedAt: number): Promise<void> {
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm(storedAt + OFFLINE_TTL_MS);
     }
-    await Promise.all(deletions);
-  }
-
-  private async purgeExpired(now: number): Promise<void> {
-    await this.cleanExpired(now);
-    await this.purgeExpiredFileUsage(now);
-    await this.scheduleAlarm();
   }
 
   /** 内部接口：确认该 peer 当前在线。只由 Worker 通过 DO 绑定发起。 */
@@ -496,21 +512,6 @@ export class SessionDO extends DurableObject<Env> {
     const next = { files, windowStart: state.windowStart, count: state.count };
     if (changed) await this.ctx.storage.put(FILE_USAGE_KEY, next);
     return next;
-  }
-
-  private async scheduleAlarm(): Promise<void> {
-    const entries = await this.ctx.storage.list<QueueMessage>({ prefix: QUEUE_PREFIX });
-    let earliest = Infinity;
-    for (const value of entries.values()) {
-      if (isQueueMessage(value)) {
-        earliest = Math.min(earliest, value.ts + OFFLINE_TTL_MS);
-      }
-    }
-    if (Number.isFinite(earliest)) {
-      await this.ctx.storage.setAlarm(earliest);
-    } else {
-      await this.ctx.storage.deleteAlarm();
-    }
   }
 }
 

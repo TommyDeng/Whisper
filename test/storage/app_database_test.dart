@@ -75,6 +75,39 @@ void main() {
       expect((await LocalDatabase.getMessage('m1'))!.ciphertext, 'ct-m1');
     });
 
+    test('insertMessageIfAbsent 连同联系人时间和回执一起写；重复的什么都不写', () async {
+      final db = await AppDatabase.database;
+      await db.insert('contacts', {
+        'deviceId': 'bob',
+        'name': 'Bob',
+        'x25519PublicKeyBase64': 'x',
+        'ed25519PublicKeyBase64': 'y',
+        'safetyCode': '',
+        'createdAt': 1,
+      });
+      Future<bool> receive(String receiptId, int ts) => LocalDatabase.insertMessageIfAbsent(
+        _message('in', direction: 'received', timestamp: ts),
+        contactId: 'bob',
+        receipt: (msgId: receiptId, payload: 'sealed'),
+      );
+      expect(await receive('r1', 7), isTrue);
+      expect(await receive('r2', 9), isFalse);
+      expect((await db.query('contacts')).single['lastMessageTime'], 7);
+      final outbox = await LocalDatabase.queryOutbox('S');
+      expect(outbox.map((row) => row['msgId']), ['r1']);
+
+      // 回执写不进去时，消息也不算收下：等中继重投
+      await expectLater(
+        LocalDatabase.insertMessageIfAbsent(
+          _message('in2', direction: 'received'),
+          contactId: 'bob',
+          receipt: (msgId: 'r1', payload: 'sealed'),
+        ),
+        throwsA(isA<DatabaseException>()),
+      );
+      expect(await LocalDatabase.getMessage('in2'), isNull);
+    });
+
     test('收到的消息不管怎么删，重投都不会再插入；自己发的不受影响', () async {
       final received = _message('in', direction: 'received');
       expect(await LocalDatabase.insertMessageIfAbsent(received), isTrue);

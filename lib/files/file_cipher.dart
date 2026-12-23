@@ -1,10 +1,14 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 
+import 'background_hash.dart';
+
 // 文件分块加密，约定见 docs/file-relay.md 的“分块与加密”。直传与中转共用，上限见 maxDirectFileBytes。
+// 一块 1 MiB 加解密要二十多毫秒，都放到后台 isolate 做，不卡界面，几块也能同时算。
 
 /// 一个文件的密钥材料：每个文件随机生成，只通过端到端加密的消息传给对方。
 class FileKeys {
@@ -74,29 +78,23 @@ class FileCipher {
 
   /// 流式计算文件明文的 BLAKE2b-256。每读一段调用一次 [onRead]，它抛异常就中止。
   static Future<Uint8List> hashFile(File file, {void Function()? onRead}) async {
-    final sink = _newHashSink();
-    await _hashInto(sink, file, onRead: onRead);
-    sink.close();
-    final hash = await sink.hash();
-    return Uint8List.fromList(hash.bytes);
-  }
-
-  static HashSink _newHashSink() =>
-      Blake2b(hashLengthInBytes: hashLength).newHashSink();
-
-  static Future<void> _hashInto(
-    HashSink sink,
-    File file, {
-    void Function()? onRead,
-  }) async {
-    await for (final part in file.openRead()) {
-      onRead?.call();
-      sink.add(part);
+    final hash = await _newHash();
+    try {
+      await hash.addFile(file, onRead: onRead);
+      return await hash.finish();
+    } finally {
+      hash.close();
     }
   }
 
+  static Future<BackgroundHash> _newHash() =>
+      BackgroundHash.start(hashLength: hashLength);
+
   /// 从文件里读出第 index 块并加密，返回密文块。index 越界抛 RangeError。
-  static Future<Uint8List> sealChunk(
+  static Future<Uint8List> sealChunk(File file, FileKeys keys, int index) =>
+      Isolate.run(() => _sealChunk(file, keys, index));
+
+  static Future<Uint8List> _sealChunk(
     File file,
     FileKeys keys,
     int index,
@@ -142,6 +140,15 @@ class FileCipher {
     if (sealed.length < tagLength) {
       throw FileCipherException('密文块太短');
     }
+    return Isolate.run(() => _openChunk(sealed, keys, index, isFinal));
+  }
+
+  static Future<Uint8List> _openChunk(
+    Uint8List sealed,
+    FileKeys keys,
+    int index,
+    bool isFinal,
+  ) async {
     final split = sealed.length - tagLength;
     final box = SecretBox(
       Uint8List.sublistView(sealed, 0, split),
@@ -199,7 +206,7 @@ class FileReceiver {
     this._part,
     this._raf,
     this._nextIndex,
-    this._hashSink,
+    this._contentHash,
   ) : chunkCount = FileCipher.chunkCount(_size);
 
   /// 临时文件见 [partFile]。它已存在时接着写（断点续传）：
@@ -241,19 +248,23 @@ class FileReceiver {
         await part.delete();
       }
     }
-    final hashSink = FileCipher._newHashSink();
-    if (nextIndex > 0) await FileCipher._hashInto(hashSink, part);
-    final raf = await part.open(mode: FileMode.append);
-    return FileReceiver._(
-      target,
-      keys,
-      size,
-      Uint8List.fromList(hash),
-      part,
-      raf,
-      nextIndex,
-      hashSink,
-    );
+    final contentHash = await FileCipher._newHash();
+    try {
+      if (nextIndex > 0) await contentHash.addFile(part);
+      return FileReceiver._(
+        target,
+        keys,
+        size,
+        Uint8List.fromList(hash),
+        part,
+        await part.open(mode: FileMode.append),
+        nextIndex,
+        contentHash,
+      );
+    } catch (_) {
+      contentHash.close();
+      rethrow;
+    }
   }
 
   /// [target] 的临时文件：`<target>.<哈希前 8 位>.part`。
@@ -277,8 +288,13 @@ class FileReceiver {
   int _nextIndex;
 
   /// 已写进临时文件的全部明文的哈希。
-  final HashSink _hashSink;
-  bool _busy = false;
+  final BackgroundHash _contentHash;
+
+  /// 最近一块的哈希计算，和下一块的写盘同时进行。
+  Future<void> _hashed = Future.value();
+
+  /// 正在进行的操作；关闭前要等它做完，写盘途中关文件会出错。
+  Future<void>? _running;
   bool _closed = false;
 
   /// 下一个要写的块序号（续传时不是 0）。
@@ -289,12 +305,12 @@ class FileReceiver {
   /// 解密并追加一块。index 必须等于 nextIndex，否则抛 StateError。
   /// 认证失败抛 FileCipherException，且不写入、nextIndex 不变（调用方可以重新下载这一块）。
   Future<void> addChunk(int index, Uint8List sealed) => _exclusive(() async {
-    if (_nextIndex >= chunkCount) {
-      throw StateError('所有块都已写完');
-    }
-    if (index != _nextIndex) {
-      throw StateError('块序号应为 $_nextIndex，收到 $index');
-    }
+    _checkNext(index);
+    await _append(index, await openChunk(index, sealed));
+  });
+
+  /// 只解密并检查长度，不写入。几块可以同时解，再按顺序 [append]。
+  Future<Uint8List> openChunk(int index, Uint8List sealed) async {
     final isFinal = index == chunkCount - 1;
     final clear = await FileCipher.openChunk(
       sealed,
@@ -302,26 +318,48 @@ class FileReceiver {
       index,
       isFinal: isFinal,
     );
-    final offset = index * FileCipher.chunkSize;
-    final expected = isFinal ? _size - offset : FileCipher.chunkSize;
+    final expected = isFinal
+        ? _size - index * FileCipher.chunkSize
+        : FileCipher.chunkSize;
     if (clear.length != expected) {
       throw FileCipherException(
         '第 $index 块长度不对：应为 $expected，实际 ${clear.length}',
       );
     }
+    return clear;
+  }
+
+  /// 追加 [openChunk] 解出来的一块。index 必须等于 nextIndex，否则抛 StateError。
+  Future<void> append(int index, Uint8List clear) => _exclusive(() async {
+    _checkNext(index);
+    await _append(index, clear);
+  });
+
+  void _checkNext(int index) {
+    if (_nextIndex >= chunkCount) {
+      throw StateError('所有块都已写完');
+    }
+    if (index != _nextIndex) {
+      throw StateError('块序号应为 $_nextIndex，收到 $index');
+    }
+  }
+
+  Future<void> _append(int index, Uint8List clear) async {
+    await _hashed;
     try {
       await _raf.writeFrom(clear);
+      // 每块都刷盘：断电后临时文件里的每一块都是完整的，可以放心续传。
       await _raf.flush();
     } catch (_) {
       // 写到一半失败：退回到块边界，保证临时文件仍可续传。
       try {
-        await _raf.truncate(offset);
+        await _raf.truncate(index * FileCipher.chunkSize);
       } catch (_) {}
       rethrow;
     }
-    _hashSink.add(clear);
+    _hashed = _contentHash.add(clear)..ignore();
     _nextIndex = index + 1;
-  });
+  }
 
   /// 所有块写完后调用：校验总长度和整文件哈希，通过则把临时文件改名为 target 并返回它。
   /// 不通过则删除临时文件并抛 FileCipherException。块没写完时调用抛 StateError。
@@ -330,12 +368,17 @@ class FileReceiver {
       throw StateError('还有块没写完：$_nextIndex / $chunkCount');
     }
     _closed = true;
-    await _raf.close();
+    final Uint8List actual;
+    try {
+      await _hashed;
+      actual = await _contentHash.finish();
+    } finally {
+      _contentHash.close();
+      await _raf.close();
+    }
     final length = await _part.length();
     var ok = length == _size;
     if (ok) {
-      _hashSink.close();
-      final actual = (await _hashSink.hash()).bytes;
       var diff = 0;
       for (var i = 0; i < _hash.length; i++) {
         diff |= actual[i] ^ _hash[i];
@@ -353,15 +396,25 @@ class FileReceiver {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
-    await _raf.close();
+    await _release();
   }
 
   /// 放弃：关闭并删除临时文件。
   Future<void> abort() async {
     if (_closed) return;
     _closed = true;
-    await _raf.close();
+    await _release();
     await _deletePart();
+  }
+
+  Future<void> _release() async {
+    try {
+      await _running;
+    } catch (_) {
+      // 由调用那个操作的人处理
+    }
+    _contentHash.close();
+    await _raf.close();
   }
 
   Future<void> _deletePart() async {
@@ -378,14 +431,15 @@ class FileReceiver {
     if (_closed) {
       throw StateError('接收已结束');
     }
-    if (_busy) {
+    if (_running != null) {
       throw StateError('上一个操作还没完成');
     }
-    _busy = true;
+    final running = action();
+    _running = running;
     try {
-      return await action();
+      return await running;
     } finally {
-      _busy = false;
+      _running = null;
     }
   }
 }

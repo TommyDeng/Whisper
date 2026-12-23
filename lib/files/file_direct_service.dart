@@ -7,6 +7,8 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
@@ -261,8 +263,14 @@ class FileDirectService {
         hash: incoming.offer.hash,
       );
       live.receiver = receiver;
+      live.nextIncoming = receiver.nextIndex;
       _armProgressTimer(live);
-      await link.sendText(FileDirectProtocol.start(receiver.nextIndex));
+      await link.sendText(
+        FileDirectProtocol.start(
+          receiver.nextIndex,
+          window: FileDirectProtocol.window,
+        ),
+      );
       if (receiver.nextIndex >= receiver.chunkCount) {
         await _finishReceive(live);
       }
@@ -533,20 +541,21 @@ class FileDirectService {
   Future<void> _onChannelMessage(_Live live, FileLinkMessage message) async {
     try {
       if (message.isBinary) {
-        if (live.outgoing || live.receiver == null) return;
+        final receiver = live.receiver;
+        if (live.outgoing || receiver == null) return;
         final sealed = live.reassembler.add(message.bytes!);
         if (sealed == null) return;
-        final index = live.receiver!.nextIndex;
-        await live.receiver!.addChunk(index, sealed);
-        _throwIfCancelled(live.cancel);
-        await live.link?.sendText(FileDirectProtocol.ack(index));
-        final done = index + 1 == live.receiver!.chunkCount
-            ? live.offer!.size
-            : (index + 1) * FileCipher.chunkSize;
-        live.incoming?._done = done;
-        live.onProgress?.call(done, live.offer!.size);
-        _armProgressTimer(live);
-        if (live.receiver!.nextIndex >= live.receiver!.chunkCount) {
+        final index = live.nextIncoming++;
+        if (index - receiver.nextIndex >= FileDirectProtocol.window) {
+          // 对方不等 ack 就一直发，不能让它把内存占满
+          throw const FileTransferException('failed');
+        }
+        // 几块同时解密，再排队按顺序写
+        final opened = receiver.openChunk(index, sealed)..ignore();
+        final stored = _storeChunk(live, receiver, index, opened, live.stored);
+        live.stored = stored..ignore();
+        await stored;
+        if (receiver.nextIndex >= receiver.chunkCount) {
           await _finishReceive(live);
         }
         return;
@@ -556,14 +565,11 @@ class FileDirectService {
       switch (control.type) {
         case FileDirectProtocol.typeStart:
           if (live.outgoing && !live.started.isCompleted) {
+            live.window = control.window;
             live.started.complete(control.index!);
           }
         case FileDirectProtocol.typeAck:
-          if (live.outgoing &&
-              live.expectingAck == control.index &&
-              !live.acked.isCompleted) {
-            live.acked.complete();
-          }
+          if (live.outgoing) _onAck(live, control.index!);
         case FileDirectProtocol.typeDone:
           if (live.outgoing && !live.finished.isCompleted) {
             live.finished.complete();
@@ -578,6 +584,8 @@ class FileDirectService {
           live.fail(const FileTransferException('network'));
       }
     } on FileCipherException {
+      // 排在坏块后面的块会得到同一个错误，只报一次
+      if (live.failed != null) return;
       live.fail(const FileTransferException('corrupt'));
       try {
         await live.link?.sendText(FileDirectProtocol.fail('corrupt'));
@@ -586,6 +594,48 @@ class FileDirectService {
       live.fail(const TransferCancelled());
     } catch (_) {
       live.fail(const FileTransferException('failed'));
+    }
+  }
+
+  /// 等 [previous]（前一块写完）和 [opened]（这块解密完），然后写入并回 ack。
+  Future<void> _storeChunk(
+    _Live live,
+    FileReceiver receiver,
+    int index,
+    Future<Uint8List> opened,
+    Future<void> previous,
+  ) async {
+    await previous;
+    final clear = await opened;
+    _throwIfStopped(live);
+    await receiver.append(index, clear);
+    _throwIfCancelled(live.cancel);
+    await live.link?.sendText(FileDirectProtocol.ack(index));
+    final done = _doneBytes(index, live.offer!.size);
+    live.incoming?._done = done;
+    live.onProgress?.call(done, live.offer!.size);
+    _armProgressTimer(live);
+  }
+
+  static int _doneBytes(int index, int size) =>
+      min((index + 1) * FileCipher.chunkSize, size);
+
+  /// ack 必须按顺序来；没发过的、重复的都忽略。
+  void _onAck(_Live live, int index) {
+    if (live.failed != null) return;
+    if (index != live.lastAcked + 1 || index > live.lastSent) return;
+    live.lastAcked = index;
+    final size = live.offer!.size;
+    live.onProgress?.call(_doneBytes(index, size), size);
+    _armProgressTimer(live);
+    if (!live.acked.isCompleted) live.acked.complete();
+  }
+
+  /// 等到第 [index] 块得到 ack。
+  Future<void> _waitAck(_Live live, int index) async {
+    while (live.lastAcked < index) {
+      live.acked = Completer<void>();
+      await live.wait(live.acked);
     }
   }
 
@@ -598,28 +648,36 @@ class FileDirectService {
       // 对方已经收齐，等 done
       return;
     }
-    for (var index = startAt; index < count; index++) {
-      _throwIfCancelled(live.cancel);
-      if (live.failed != null) throw live.failed!;
-      final current = await file.length();
-      if (current != offer.size) throw const FileTransferException('changed');
-      final sealed = await FileCipher.sealChunk(file, offer.keys, index);
-      live.acked = Completer<void>();
-      live.expectingAck = index;
-      for (final fragment in FileDirectProtocol.fragments(index, sealed)) {
-        _throwIfCancelled(live.cancel);
-        if (await live.link!.bufferedAmount() >= FileDirectProtocol.highWater) {
-          await live.link!.waitForDrain();
+    live.lastAcked = startAt - 1;
+    // 提前加密后面几块，不让网络等加密
+    final sealing = <int, Future<Uint8List>>{};
+    try {
+      for (var index = startAt; index < count; index++) {
+        await _waitAck(live, index - live.window);
+        _throwIfStopped(live);
+        final current = await file.length();
+        if (current != offer.size) throw const FileTransferException('changed');
+        final ahead = min(index + FileDirectProtocol.window, count);
+        for (var i = index; i < ahead; i++) {
+          sealing[i] ??= FileCipher.sealChunk(file, offer.keys, i)..ignore();
         }
-        await live.link!.sendBinary(fragment);
+        final sealed = await sealing.remove(index)!;
+        live.lastSent = index;
+        for (final fragment in FileDirectProtocol.fragments(index, sealed)) {
+          _throwIfStopped(live);
+          if (await live.link!.bufferedAmount() >= FileDirectProtocol.highWater) {
+            await live.link!.waitForDrain();
+          }
+          await live.link!.sendBinary(fragment);
+        }
       }
-      await live.wait(live.acked);
-      final done = index + 1 == count
-          ? offer.size
-          : (index + 1) * FileCipher.chunkSize;
-      live.onProgress?.call(done, offer.size);
-      _armProgressTimer(live);
+    } finally {
+      // 中途失败时等加密停下，免得返回后还占着源文件
+      for (final pending in sealing.values) {
+        await pending.then<void>((_) {}, onError: (_) {});
+      }
     }
+    await _waitAck(live, count - 1);
   }
 
   Future<void> _finishReceive(_Live live) async {
@@ -841,7 +899,15 @@ class _Live {
   String? remoteSdp;
   bool localReady = false;
   bool acceptDone = false;
-  int expectingAck = -1;
+
+  /// 发送方：对方允许几块同时在途，以及最近发出和最近得到 ack 的块序号。
+  int window = 1;
+  int lastSent = -1;
+  int lastAcked = -1;
+
+  /// 接收方：下一个收齐的块的序号，和最近一块的写入（按顺序一块接一块）。
+  int nextIncoming = 0;
+  Future<void> stored = Future.value();
   Object? failed;
 
   final localCandidates = <CallCandidate>[];

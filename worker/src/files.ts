@@ -1,6 +1,14 @@
 // 文件中转：密文分块暂存在 R2（绑定 FILES，对象名 `<fileId>/<index>`）。约定见 docs/file-relay.md。
 // 隐私：这里不记录任何请求信息（路径、fileId、大小、IP、凭据）。
-import { FILE_ID, MAX_CHUNK_INDEX, MAX_FILE_CHUNK_BYTES, RELAY_ID, isExpired, parseSessionAuth } from "./relay_limits";
+import {
+  FILE_ID,
+  MAX_CHUNK_INDEX,
+  MAX_FILE_CHUNK_BYTES,
+  OWNER_REFRESH_MS,
+  RELAY_ID,
+  isExpired,
+  parseSessionAuth,
+} from "./relay_limits";
 import { quotaStub, uploadCharge } from "./quota";
 import { authorizeSessionFile } from "./session";
 
@@ -62,21 +70,25 @@ async function deletePrefix(bucket: R2Bucket, fileId: string): Promise<void> {
   } while (cursor);
 }
 
+type Owner = { sessionId: string; boundAt: number };
+
 async function readOwner(
   bucket: R2Bucket,
   fileId: string,
   nowMs: number,
-): Promise<string | null> {
+): Promise<Owner | null> {
   const object = await bucket.get(ownerKey(fileId));
   if (!object) return null;
-  if (isExpired(object.uploaded.getTime(), nowMs)) {
+  const boundAt = object.uploaded.getTime();
+  // 绑定最多比最后一块旧 OWNER_REFRESH_MS，多留这么久，免得块还没到期就跟着绑定被清掉。
+  if (isExpired(boundAt + OWNER_REFRESH_MS, nowMs)) {
     await object.body.cancel();
     // 绑定过期后整组对象一起清掉，避免旧块被新的绑定沿用。
     await deletePrefix(bucket, fileId);
     return null;
   }
   const sessionId = (await object.text()).trim();
-  return RELAY_ID.test(sessionId) ? sessionId : null;
+  return RELAY_ID.test(sessionId) ? { sessionId, boundAt } : null;
 }
 
 async function bindOwner(bucket: R2Bucket, fileId: string, sessionId: string): Promise<"created" | "same" | "other"> {
@@ -121,14 +133,16 @@ async function putChunk(
   if (!body) return fail("chunk-too-large", 413);
   if (body.byteLength === 0) return fail("empty-chunk");
 
-  const owner = await readOwner(env.FILES, fileId, nowMs);
-  if (owner && owner !== sessionId) return fail("forbidden", 403);
+  const [owner, existing] = await Promise.all([
+    readOwner(env.FILES, fileId, nowMs),
+    env.FILES.head(key),
+  ]);
+  if (owner && owner.sessionId !== sessionId) return fail("forbidden", 403);
   if (!owner) {
     const bound = await bindOwner(env.FILES, fileId, sessionId);
     if (bound === "other") return fail("forbidden", 403);
   }
 
-  const existing = await env.FILES.head(key);
   if (existing && !isExpired(existing.uploaded.getTime(), nowMs)) {
     const rated = await account(env, sessionId, fileId, "put", 0, nowMs);
     if (rated) return rated;
@@ -164,8 +178,10 @@ async function putChunk(
     }
     await env.FILES.put(key, body);
   }
-  // 刷新绑定时间，使它不早于最后一块，避免“块还没到期、绑定先过期”。
-  await env.FILES.put(ownerKey(fileId), sessionId);
+  // 传得久的文件隔一阵刷新一次绑定时间，不用每块都写。
+  if (owner && nowMs - owner.boundAt >= OWNER_REFRESH_MS) {
+    await env.FILES.put(ownerKey(fileId), sessionId);
+  }
   return ok(201);
 }
 
@@ -178,7 +194,7 @@ async function getChunk(
 ): Promise<Response> {
   const owner = await readOwner(env.FILES, fileId, nowMs);
   if (!owner) return fail("not-found", 404);
-  if (owner !== sessionId) return fail("forbidden", 403);
+  if (owner.sessionId !== sessionId) return fail("forbidden", 403);
   const rated = await account(env, sessionId, fileId, "get", 0, nowMs);
   if (rated) return rated;
 
@@ -205,7 +221,7 @@ async function deleteFile(
 ): Promise<Response> {
   const owner = await readOwner(env.FILES, fileId, nowMs);
   if (!owner) return ok();
-  if (owner !== sessionId) return fail("forbidden", 403);
+  if (owner.sessionId !== sessionId) return fail("forbidden", 403);
   const rated = await account(env, sessionId, fileId, "delete", 0, nowMs);
   if (rated) return rated;
   await deletePrefix(env.FILES, fileId);

@@ -46,6 +46,9 @@ class FileTransferState {
   String? _error;
   final CancelToken _cancel = CancelToken();
 
+  /// 距上次因进度通知界面过了多久。
+  final Stopwatch _sinceNotified = Stopwatch();
+
   int get done => _done;
 
   /// 失败原因（[FileTransferException.code]，或 `failed`）；进行中为 null。
@@ -448,8 +451,20 @@ class FileShareService {
     if (identical(map[state.id], state)) map.remove(state.id);
   }
 
+  /// 直传快的时候一秒上百块，每次通知界面都会重画并读库，所以隔一会儿才通知一次。
+  static const _progressInterval = Duration(milliseconds: 100);
+
   void _progress(FileTransferState state, int done) {
     state._done = done;
+    final since = state._sinceNotified;
+    if (since.isRunning &&
+        since.elapsed < _progressInterval &&
+        done < state.total) {
+      return;
+    }
+    since
+      ..reset()
+      ..start();
     _notify(state.sessionId);
   }
 

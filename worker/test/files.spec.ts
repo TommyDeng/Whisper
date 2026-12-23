@@ -8,6 +8,7 @@ import {
   FILE_SESSION_QUOTA_BYTES,
   MAX_FILE_CHUNK_BYTES,
   OFFLINE_TTL_MS,
+  OWNER_REFRESH_MS,
 } from "../src/relay_limits";
 
 /** 43 个 URL 安全字符（32 字节随机数的 base64url，无填充）。 */
@@ -223,6 +224,26 @@ describe("过期", () => {
     await expectError(await callAt(expiredAt, "GET", `/file/${id}/0`, undefined, session), 404, "not-found");
     expect(await env.FILES.head(`${id}/0`)).toBeNull();
     expect(await env.FILES.head(`${id}/owner`)).toBeNull();
+  });
+
+  it("绑定不每块都写，隔一段时间才刷新；最后一块到期前绑定一直有效", async () => {
+    const id = randomFileId();
+    const session = randomSessionId();
+    const owner = async () => (await env.FILES.head(`${id}/owner`))!;
+    await expectOk(await call("PUT", `/file/${id}/0`, bytes(1), session), 201);
+    const bound = await owner();
+    const boundAt = bound.uploaded.getTime();
+    await expectOk(await callAt(boundAt + OWNER_REFRESH_MS - 1, "PUT", `/file/${id}/1`, bytes(2), session), 201);
+    expect((await owner()).version).toBe(bound.version);
+
+    // 块 1 比绑定晚将近一小时：绑定满 7 天时它还没到期，仍要能下载，别的会话也仍然不能碰
+    const late = boundAt + OFFLINE_TTL_MS + OWNER_REFRESH_MS - 1;
+    await expectError(await callAt(late, "PUT", `/file/${id}/2`, bytes(9), randomSessionId()), 403, "forbidden");
+    expect(await env.FILES.head(`${id}/1`)).not.toBeNull();
+
+    await expectOk(await callAt(boundAt + OWNER_REFRESH_MS, "PUT", `/file/${id}/2`, bytes(3), session), 201);
+    expect((await owner()).version).not.toBe(bound.version);
+    await env.FILES.delete([`${id}/0`, `${id}/1`, `${id}/2`, `${id}/owner`]);
   });
 
   it("已过期的块按不存在处理：可以重新上传", async () => {

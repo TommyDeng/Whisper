@@ -54,6 +54,9 @@ class FileRelayTransfer {
   /// 单块遇到网络错误时最多重试几次。
   final int retries;
 
+  /// 被限速（429）时另算，不占 [retries]：限速窗口最长 60 秒，每次等 2 × [retryDelay]。
+  static const int _rateLimitWaits = 32;
+
   /// 第 n 次重试前等 n × [retryDelay]。
   final Duration retryDelay;
 
@@ -194,15 +197,22 @@ class FileRelayTransfer {
 
   /// 调一次中继接口；暂时性的错误重试，其余换成 [FileTransferException]。
   Future<T> _withRetry<T>(Future<T> Function() call, CancelToken? cancel) async {
-    for (var attempt = 0;; attempt++) {
+    var failures = 0;
+    var limited = 0;
+    for (;;) {
+      final Duration delay;
       try {
         return await call();
       } on FileRelayException catch (error) {
         if (error.status == 404) throw const FileTransferException('not-found');
         if (!error.isTransient) throw const FileTransferException('rejected');
-        if (attempt >= retries) throw const FileTransferException('network');
+        final isLimited = error.status == 429;
+        if (isLimited ? ++limited > _rateLimitWaits : ++failures > retries) {
+          throw const FileTransferException('network');
+        }
+        delay = retryDelay * (isLimited ? 2 : failures);
       }
-      await Future<void>.delayed(retryDelay * (attempt + 1));
+      await Future<void>.delayed(delay);
       _check(cancel);
     }
   }

@@ -20,6 +20,9 @@ class AppDatabase {
 
   static const int schemaVersion = 6;
 
+  /// SQLite 放在主文件旁边的文件。异常退出后 `-wal` 里可能还有没并回主文件的数据。
+  static const _sideSuffixes = ['-wal', '-shm', '-journal'];
+
   static Future<Database>? _opening;
 
   /// 应用数据库。首次访问时打开。
@@ -53,10 +56,11 @@ class AppDatabase {
     var key = await keys.load();
     if (key == null) {
       if (exists && !plaintext) {
-        await file.rename('$path.unreadable-${DateTime.now().millisecondsSinceEpoch}');
-        for (final suffix in const ['-wal', '-shm', '-journal']) {
+        final kept = '$path.unreadable-${DateTime.now().millisecondsSinceEpoch}';
+        await file.rename(kept);
+        for (final suffix in _sideSuffixes) {
           final side = File('$path$suffix');
-          if (await side.exists()) await side.delete();
+          if (await side.exists()) await side.rename('$kept$suffix');
         }
       }
       key = await keys.create();
@@ -71,7 +75,12 @@ class AppDatabase {
       path,
       version: schemaVersion,
       singleInstance: singleInstance,
-      onConfigure: key == null ? null : (db) => DbEncryption.applyKey(db, key),
+      onConfigure: (db) async {
+        if (key != null) await DbEncryption.applyKey(db, key);
+        // 预写日志：一次提交只刷一次盘。synchronous 保持默认的 FULL，
+        // 收到的消息向中继确认之前必须真的落盘。
+        await db.rawQuery('PRAGMA journal_mode = WAL');
+      },
       onCreate: (db, _) => _ensureSchema(db),
       onUpgrade: (db, _, _) => _ensureSchema(db),
     );
@@ -84,6 +93,10 @@ class AppDatabase {
   static Future<void> destroyAt(String path, DbKeyStore keys) async {
     await close();
     await deleteDatabase(path);
+    for (final suffix in _sideSuffixes) {
+      final side = File('$path$suffix');
+      if (await side.exists()) await side.delete();
+    }
     await keys.clear();
   }
 

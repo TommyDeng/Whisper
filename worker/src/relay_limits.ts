@@ -46,6 +46,9 @@ export function isExpired(storedAtMs: number, nowMs: number): boolean {
   return nowMs - storedAtMs >= OFFLINE_TTL_MS;
 }
 
+/** 文件绑定的时间最多隔这么久才刷新一次（1 小时），绑定也因此多留这么久。 */
+export const OWNER_REFRESH_MS = 60 * 60 * 1000;
+
 /** 每个会话当前占用的文件密文上限（1 GiB）。见 docs/file-relay.md。 */
 export const FILE_SESSION_QUOTA_BYTES = 1024 * 1024 * 1024;
 
