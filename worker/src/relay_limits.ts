@@ -63,3 +63,12 @@ export function parseSessionAuth(request: Request): SessionAuth | null {
   if (!match || !RELAY_ID.test(match[1])) return null;
   return { sessionId: match[1], peer: match[2] as "a" | "b" };
 }
+
+/** 整个中继每天（UTC）最多签发的 TURN 凭据数。每通电话两端各取一次。 */
+export const DAILY_TURN_CREDENTIALS = 200;
+
+/** 整个中继每天（UTC）最多接收的文件密文字节数（5 GiB）。 */
+export const DAILY_UPLOAD_BYTES = 5 * 1024 * 1024 * 1024;
+
+/** 每个文件块至少按这么多字节计入每日上传量。 */
+export const MIN_UPLOAD_CHARGE_BYTES = 256 * 1024;

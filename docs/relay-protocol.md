@@ -11,7 +11,7 @@
 - 帧长度超过 `MAX_FRAME_CHARS` → 回复 `{"type":"error","error":"too-large"}`。
 - 不是合法 JSON → `{"type":"error","error":"invalid-json"}`；不是 JSON 对象 → `error: "expected-object"`；`type` 不认识 → `error: "unknown-type"`。
 - `{"type":"ping"}` → 回复 `{"type":"pong"}`。
-- 限速：每条连接在 `RATE_LIMIT_WINDOW_MS` 窗口内最多处理 `RATE_LIMIT_MAX_FRAMES` 帧（ping 也计数）；超出的帧不处理，回复 `{"type":"error","error":"rate-limited"}`。
+- 限速：每条连接在 `RATE_LIMIT_WINDOW_MS` 窗口内最多处理 `RATE_LIMIT_MAX_FRAMES` 帧（ping 也计数）；超出的帧不处理，回复 `{"type":"error","error":"rate-limited"}`（不说是哪一帧）。客户端把发送速率压在限速以内，超出的排队；仍被限速时停一个窗口，再重发没确认的消息和最近的 `ack`。
 - 出错不断开连接（除非下文明确说要关闭）。
 - 使用 WebSocket Hibernation API（`ctx.acceptWebSocket`、`webSocketMessage`、`webSocketClose`、`webSocketError`），连接的身份信息放在 `serializeAttachment` 里，不能只放内存。
 - 不写任何日志（不 `console.log` payload、ID、IP）。
@@ -130,6 +130,15 @@ alarm 在 `expiresAt` 触发：用 `4002`（`expired`）关闭所有连接，删
 3. A 界面显示 B 的安全码，用户批准或拒绝。批准时 A 随机生成 `sessionId`，放在加密的 `pair-response` payload 里。
 4. B 收到后发 `pair-done`，双方各自保存联系人，之后都连 `/session/<sessionId>`（A 为 `peer=a`，B 为 `peer=b`）收发消息。
 
+## 防滥用
+
+会话 ID 由客户端自己生成，中继分不清一个会话是不是真的配对过，所以按会话的限制挡不住换着 ID 来的人。另有两层限制，实现在 `worker/src/quota.ts`，常量在 `worker/src/relay_limits.ts`：
+
+- **按来源地址限速**：Cloudflare 的限速绑定，IPv4 按地址、IPv6 按 /64 前缀，每个 Cloudflare 节点各自计数。`/turn-credentials` 每分钟 10 次，`/file/` 每分钟 600 次；超过回 `429 rate-limited`。Worker 自己不保存地址。
+- **全局每日上限**：`QuotaDO` 只有一个实例，只存当天（UTC）的两个总数。TURN 凭据每天 200 份，超过回 `429 daily-quota-exceeded`；上传密文每天 5 GiB（每块至少按 256 KiB 计），超过回 `413 daily-quota-exceeded`。
+
+到了每日上限，所有人当天都不能再上传离线文件、通话只能直连，消息不受影响。这是有意的：宁可停一天，也不让用量无限涨。真正挡住陌生人要在配对时登记会话，目前没有做。
+
 ## TURN 临时凭据
 
 `GET /turn-credentials` 返回一组短期 ICE 服务器配置，供语音通话在直连不通时走 Cloudflare Realtime TURN 中继：
@@ -152,4 +161,4 @@ alarm 在 `expiresAt` 触发：用 `4002`（`expired`）关闭所有连接，删
 - `GET /file/<fileId>/<index>` 下载一个密文块（不存在或已过 7 天 `404 not-found`）。
 - `DELETE /file/<fileId>` 删除这个文件的全部块。
 
-`fileId` 是 43 个 URL 安全字符；`index` 为 `0`–`127`。请求须带会话凭据 `Authorization: Whisper <sessionId> <peer>`，与 `/session/<sessionId>?peer=a|b` 是同一套身份：第一次成功的上传把 `fileId` 绑到该会话，之后只有这个会话的两个 peer 可以上传、下载或删除。未鉴权 `401 unauthorized`，绑到其它会话 `403 forbidden`。每个会话当前占用的密文不超过 1 GiB，每 10 秒最多 60 次文件请求；超额分别是 `413 quota-exceeded` 和 `429 rate-limited`。实现在 `worker/src/files.ts`，记账在对应的 `SessionDO` 里，Worker 不记录请求信息。完整规则、分块与加密方式见 [file-relay.md](file-relay.md)。
+`fileId` 是 43 个 URL 安全字符；`index` 为 `0`–`127`。请求须带会话凭据 `Authorization: Whisper <sessionId> <peer>`，与 `/session/<sessionId>?peer=a|b` 是同一套身份：第一次成功的上传把 `fileId` 绑到该会话，之后只有这个会话的两个 peer 可以上传、下载或删除。未鉴权 `401 unauthorized`，绑到其它会话 `403 forbidden`。每个会话当前占用的密文不超过 1 GiB，每 10 秒最多 60 次文件请求；超额分别是 `413 quota-exceeded` 和 `429 rate-limited`。整个中继还有每日上限，见上文“防滥用”。实现在 `worker/src/files.ts`，记账在对应的 `SessionDO` 里，Worker 不记录请求信息。完整规则、分块与加密方式见 [file-relay.md](file-relay.md)。
