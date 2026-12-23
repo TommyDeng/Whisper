@@ -1,10 +1,13 @@
 {
   // 耳语中继：会话密文中继（SessionDO）、配对（InviteDO）、全局每日上限（QuotaDO）。
-  // 线上域名 whisper.tommydeng.org；路由在部署时配置，这里不写，避免误发布。
+  // 线上域名 whisper.tommydeng.org 已经在 Cloudflare 上绑好，这里不写，部署不会动它。
   // Privacy (PRD §5): Workers Logs stay off so the platform does not
   // record client IPs. The Worker itself does not log SDP, candidates, or IPs.
   "name": "whisper-relay",
   "main": "src/index.ts",
+  // 不写的话，没有路由的部署会默认打开一个 workers.dev 地址。
+  "workers_dev": false,
+  "preview_urls": false,
   "compatibility_date": "2026-11-02",
   "compatibility_flags": ["nodejs_compat"],
   "observability": {
