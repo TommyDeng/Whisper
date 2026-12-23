@@ -104,6 +104,27 @@ void main() {
       expect(relay.files[offer.fileId], hasLength(3));
     });
 
+    test('被限速：等到窗口过去再继续，不占网络重试的次数', () async {
+      var limited = 0;
+      relay.before = (op, index) async {
+        if (op == 'put' && index == 1 && limited < 12) {
+          limited++;
+          throw const FileRelayException(429, 'rate-limited');
+        }
+      };
+      final offer = await transfer.upload(await source(2 * _mib), auth: _auth);
+      expect(relay.count('put 1'), 13);
+      expect(relay.files[offer.fileId], hasLength(2));
+    });
+
+    test('一直被限速：最后抛 network，不会没完没了', () async {
+      relay.before = (op, index) async {
+        if (op == 'put') throw const FileRelayException(429, 'rate-limited');
+      };
+      await expectLater(transfer.upload(await source(10), auth: _auth), throwsA(failure('network')));
+      expect(relay.count('put 0'), 33);
+    });
+
     test('重试用尽：抛 network 并删除已上传的块', () async {
       relay.before = (op, index) async {
         if (op == 'put' && index == 1) throw const FileRelayException(0, 'network');

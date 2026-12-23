@@ -77,7 +77,7 @@ ICE 候选的缓冲与补发规则与通话相同：自己的 offer/answer 发�
 
 ## 端到端加密与数据通道协议
 
-加密完全复用 `FileCipher` / `FileReceiver`：1 MiB 明文一块，XChaCha20-Poly1305，BLAKE2b-256 整文件哈希。接收方边收边算哈希，收完不再重读一遍，否则大文件会超过 `progressTimeout`。`FileReceiver` 的 size 上限改为 100 GiB（中转下载仍由 `FileRelayTransfer` 在调用前按 100 MiB 拒绝）。任何时候内存里最多一个密文块再加若干个 16 KiB 的数据通道分片，不把整个文件读进内存。
+加密完全复用 `FileCipher` / `FileReceiver`：1 MiB 明文一块，XChaCha20-Poly1305，BLAKE2b-256 整文件哈希。接收方边收边算哈希，收完不再重读一遍，否则大文件会超过 `progressTimeout`。`FileReceiver` 的 size 上限改为 100 GiB（中转下载仍由 `FileRelayTransfer` 在调用前按 100 MiB 拒绝）。任何时候每一方内存里最多 `FileDirectProtocol.window`（4）个密文块再加若干个 16 KiB 的数据通道分片，不把整个文件读进内存。加解密和哈希都在后台 isolate 里做，不占界面线程。
 
 WebRTC 数据通道是可靠、有序的，标签为 `whisper-file`。一条密文块可能超过数据通道单条消息上限，所以按 `fragmentSize = 16 KiB` 切开再发。发送前按 `bufferedAmount` 做背压（高水位 1 MiB，低水位 256 KiB）。
 
@@ -86,15 +86,16 @@ WebRTC 数据通道是可靠、有序的，标签为 `whisper-file`。一条密�
 控制消息：
 
 ```json
-{"t":"start","next":0}
+{"t":"start","next":0,"win":4}
 {"t":"ack","i":0}
 {"t":"done"}
 {"t":"fail","reason":"corrupt"}
 {"t":"abort"}
 ```
 
-- 数据通道打开且路径检查通过后，接收方用 `FileReceiver.nextIndex`（可能因已有同一份内容的 `.part` 而不是 0）发 `start`。
-- 发送方从 `next` 起逐块 `sealChunk`，把密文按 16 KiB 分片发送；每块收齐并写入后接收方回 `ack`。发送方等到这块的 `ack` 再发下一块（内存里只有一块）。
+- 数据通道打开且路径检查通过后，接收方用 `FileReceiver.nextIndex`（可能因已有同一份内容的 `.part` 而不是 0）发 `start`。`win` 是接收方允许几块同时在途（已发出、还没 `ack`）；没有这个字段（旧版）按 1 处理，超过 4 按 4 处理。旧版发送方会忽略它，仍然一块一块发。
+- 发送方从 `next` 起逐块 `sealChunk`，把密文按 16 KiB 分片发送；每块收齐并写入后接收方回 `ack`。发送方按序号顺序发，在途块数不超过 `win`，并提前加密后面几块；`ack` 也按顺序，不按顺序的忽略。
+- 接收方几块同时解密，但按顺序写盘，每块写完刷盘再回 `ack`。在途块数超过自己给出的 `win` 时以 `failed` 结束，免得对方占满内存。
 - 源文件在发送过程中读不了或大小变了：发送方发 `abort`，失败原因 `changed`。
 - 某一块认证失败或长度不对：接收方不写入、`nextIndex` 不变，发 `fail(corrupt)`，删除临时文件，失败原因 `corrupt`。
 - 全部块写完并 `finish` 校验通过后，接收方发 `done`，发送方才认为成功。

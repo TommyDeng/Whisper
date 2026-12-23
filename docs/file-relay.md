@@ -159,7 +159,7 @@ class FileReceiver {
 
 - `upload(file)`：超过 `maxFileBytes` 抛 `FileTransferException('too-large')`；上传途中源文件读不了或大小变了抛 `FileTransferException('changed')`。生成随机 `fileId` 和 `FileKeys`，逐块加密上传，返回 `FileOffer`。失败或取消时尽力删除已上传的块。
 - `download(offer, target)`：用 `FileReceiver` 写 `<target>.<哈希前 8 位>.part`，从 `nextIndex` 接着下；全部完成并校验通过后返回目标文件，并尽力删除中继上的块。
-- 单块遇到暂时性的错误（连不上、超时、`429`、`5xx`）重试（默认 3 次）；中继以其它状态码拒绝时抛 `FileTransferException('rejected')`，不重试。下载时某块认证失败：重新下载这一块一次，仍失败则放弃。
+- 单块遇到暂时性的错误（连不上、超时、`5xx`）重试（默认 3 次）；被限速（`429`）时每次等 2 秒再试，单独计数，最多约一分钟；中继以其它状态码拒绝时抛 `FileTransferException('rejected')`，不重试。下载时某块认证失败：重新下载这一块一次，仍失败则放弃。
 - 结束方式与临时文件：
 
 | 情况 | 抛出 | 临时文件 |
@@ -282,7 +282,7 @@ Authorization: Whisper <sessionId> <peer>
 - `HttpFileRelay` 的 `putChunk` / `getChunk` / `deleteFile` 必须带上该联系人的 `sessionId` 和 `peerRole`，写成上面的 `Authorization` 头。不记录凭据、路径或 `fileId`。
 - 状态码映射（复用已有失败原因，不新增取值）：
   - `413 quota-exceeded`、`413 daily-quota-exceeded`、`401 unauthorized`、`403 forbidden`，以及其它非暂时性拒绝：`FileTransferException('rejected')`，不重试。`too-large` 仍只用于客户端本地发现文件超过 100 MiB，以免界面文案（“不能超过 100 MB”）与配额不符。
-  - `429 rate-limited`：按已有规则视为暂时性错误，重试；次数用尽后是 `network`。
+  - `429 rate-limited`：等限速窗口过去再试，不占网络错误的重试次数；约一分钟后仍被限速才是 `network`。
   - `404` 仍是 `not-found`；`5xx` 和连不上仍按暂时性错误重试。
 
 ### 完成标准

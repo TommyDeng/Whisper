@@ -27,6 +27,9 @@ class FakeLinkPair {
   /// 发出的二进制消息数（双方合计），用来确认 relay 路径没有传文件。
   int binarySent = 0;
 
+  /// 单程延迟。大于零时才看得出几块同时在途。
+  Duration latency = Duration.zero;
+
   FakeFileLink linkFor(String side) => side == 'alice' ? alice : bob;
 
   void _maybeConnect() {
@@ -57,6 +60,13 @@ class FakeFileLink implements FileDirectLink {
   bool _connected = false;
   Completer<void>? gate;
   bool corruptNext = false;
+
+  /// 发出的控制消息；[rewriteText] 可以在送达前改写，用来冒充旧版。
+  final texts = <String>[];
+  String Function(String text)? rewriteText;
+
+  /// 每发一条二进制消息前调用。
+  void Function(Uint8List bytes)? onBinary;
   final early = <CallCandidate>[];
 
   IcePathType get path => pair.path;
@@ -119,7 +129,8 @@ class FakeFileLink implements FileDirectLink {
   @override
   Future<void> sendText(String text) async {
     if (closed) throw StateError('已关闭');
-    await _deliver(FileLinkMessage.text(text));
+    texts.add(text);
+    await _deliver(FileLinkMessage.text(rewriteText?.call(text) ?? text));
   }
 
   @override
@@ -134,10 +145,17 @@ class FakeFileLink implements FileDirectLink {
       payload[payload.length - 1] ^= 0xff;
     }
     pair.binarySent++;
+    onBinary?.call(payload);
     await _deliver(FileLinkMessage.binary(payload));
   }
 
   Future<void> _deliver(FileLinkMessage message) async {
+    if (pair.latency == Duration.zero) return inject(message);
+    unawaited(Future<void>.delayed(pair.latency, () => inject(message)));
+  }
+
+  /// 直接送到对方，不经过自己的发送流程。
+  void inject(FileLinkMessage message) {
     if (_peer.closed) return;
     _peer._messages.add(message);
   }

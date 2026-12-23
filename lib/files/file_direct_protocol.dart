@@ -14,13 +14,18 @@ class FileDirectProtocol {
   static const int highWater = 1024 * 1024;
   static const int lowWater = 256 * 1024;
 
+  /// 接收方最多允许几块同时在途（已发出、还没 ack）。双方内存里也最多各留这么多块。
+  static const int window = 4;
+
   static const String typeStart = 'start';
   static const String typeAck = 'ack';
   static const String typeDone = 'done';
   static const String typeFail = 'fail';
   static const String typeAbort = 'abort';
 
-  static String start(int next) => jsonEncode({'t': typeStart, 'next': next});
+  /// [window] 是接收方允许的在途块数。旧版没有这个字段，按 1 处理；旧版收到也会忽略它。
+  static String start(int next, {int window = 1}) =>
+      jsonEncode({'t': typeStart, 'next': next, if (window > 1) 'win': window});
 
   static String ack(int index) => jsonEncode({'t': typeAck, 'i': index});
 
@@ -83,11 +88,19 @@ class FileDirectProtocol {
 
 /// 一条从数据通道收到的控制消息。解析失败为 null。
 class FileDirectControl {
-  const FileDirectControl(this.type, {this.index, this.reason});
+  const FileDirectControl(
+    this.type, {
+    this.index,
+    this.reason,
+    this.window = 1,
+  });
 
   final String type;
   final int? index;
   final String? reason;
+
+  /// 只对 `start` 有意义：对方允许几块同时在途，不超过 [FileDirectProtocol.window]。
+  final int window;
 
   static FileDirectControl? parse(String text) {
     final Object? json;
@@ -103,7 +116,14 @@ class FileDirectControl {
       case FileDirectProtocol.typeStart:
         final next = json['next'];
         if (next is! int || next < 0) return null;
-        return FileDirectControl(type, index: next);
+        final window = json['win'];
+        return FileDirectControl(
+          type,
+          index: next,
+          window: window is int
+              ? window.clamp(1, FileDirectProtocol.window)
+              : 1,
+        );
       case FileDirectProtocol.typeAck:
         final index = json['i'];
         if (index is! int || index < 0) return null;
