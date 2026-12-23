@@ -22,7 +22,10 @@ class LocalDatabase {
     );
   }
 
-  /// 插入一条消息；msgId 已存在时什么都不做并返回 false。
+  /// 收到的消息删除后，它的 ID 还要记多久。中继最多暂存 7 天，重投不会晚于这个期限。
+  static const Duration tombstoneRetention = Duration(days: 30);
+
+  /// 插入一条消息；msgId 已存在或收到过又删掉了时，什么都不做并返回 false。
   /// 收到的消息用它去重：中继在确认之前会重复投递同一条。
   static Future<bool> insertMessageIfAbsent(StoredMessage msg) async {
     final db = await database;
@@ -35,6 +38,14 @@ class LocalDatabase {
         limit: 1,
       );
       if (existing.isNotEmpty) return false;
+      final deleted = await txn.query(
+        'deleted_messages',
+        columns: ['msgId'],
+        where: 'msgId = ?',
+        whereArgs: [msg.msgId],
+        limit: 1,
+      );
+      if (deleted.isNotEmpty) return false;
       await txn.insert('messages', msg.toMap());
       return true;
     });
@@ -106,14 +117,22 @@ class LocalDatabase {
     return results.map((m) => StoredMessage.fromMap(m)).toList();
   }
 
-  /// 删除一个会话的全部消息
+  /// 删除一个会话的全部消息，连同它的删除记录（会话不再用了，不会再有重投）
   static Future<int> deleteSessionMessages(String sessionId) async {
     final db = await database;
-    return db.delete(
-      'messages',
-      where: 'sessionId = ?',
-      whereArgs: [sessionId],
-    );
+    return db.transaction((txn) async {
+      final count = await txn.delete(
+        'messages',
+        where: 'sessionId = ?',
+        whereArgs: [sessionId],
+      );
+      await txn.delete(
+        'deleted_messages',
+        where: 'sessionId = ?',
+        whereArgs: [sessionId],
+      );
+      return count;
+    });
   }
 
   /// 每个会话里收到但还没读的消息条数（含文件消息）。没有未读的会话不会出现在结果里。
@@ -286,10 +305,12 @@ class LocalDatabase {
   }
 
   /// 删除早于 [cutoff]（unix 毫秒）的消息（包括没读的和阅后即焚的）以及同样旧的待发回执。
+  /// 给了 [tombstoneCutoff] 时，早于它的删除记录也一并清掉。
   /// 返回被删除消息的 msgId 和 sessionId。
   static Future<List<({String msgId, String sessionId})>> purgeExpired(
-    int cutoff,
-  ) async {
+    int cutoff, {
+    int? tombstoneCutoff,
+  }) async {
     final db = await database;
     return db.transaction((txn) async {
       final rows = await txn.query(
@@ -300,6 +321,13 @@ class LocalDatabase {
       );
       await txn.delete('messages', where: 'timestamp < ?', whereArgs: [cutoff]);
       await txn.delete('outbox', where: 'createdAt < ?', whereArgs: [cutoff]);
+      if (tombstoneCutoff != null) {
+        await txn.delete(
+          'deleted_messages',
+          where: 'deletedAt < ?',
+          whereArgs: [tombstoneCutoff],
+        );
+      }
       return [
         for (final row in rows)
           (
@@ -339,6 +367,13 @@ class LocalDatabase {
         where: 'sessionId = ?',
         whereArgs: [fromSessionId],
       );
+      // 对方会在新会话里用原来的 msgId 重发没确认的消息，删除记录要跟过去
+      await txn.update(
+        'deleted_messages',
+        {'sessionId': toSessionId},
+        where: 'sessionId = ?',
+        whereArgs: [fromSessionId],
+      );
       await txn.update(
         'messages',
         {'relayed': 0},
@@ -355,9 +390,11 @@ class LocalDatabase {
   }
 
   /// 删除已读的、收到的阅后即焚消息。
-  /// [sessionId] 为 null 时处理所有会话。返回被删除消息的 (msgId, sessionId) 列表。
+  /// [sessionId] 为 null 时处理所有会话，[exceptSessionId] 除外。
+  /// 返回被删除消息的 (msgId, sessionId) 列表。
   static Future<List<Map<String, dynamic>>> deleteReadBurned({
     String? sessionId,
+    String? exceptSessionId,
   }) async {
     final db = await database;
     final clauses = <String>[];
@@ -369,6 +406,10 @@ class LocalDatabase {
     if (sessionId != null) {
       clauses.add('sessionId = ?');
       whereArgs.add(sessionId);
+    }
+    if (exceptSessionId != null) {
+      clauses.add('sessionId <> ?');
+      whereArgs.add(exceptSessionId);
     }
     final affected = await db.query(
       'messages',

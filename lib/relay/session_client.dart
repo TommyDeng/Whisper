@@ -28,10 +28,17 @@ typedef RelayMessageHandler = Future<void> Function(IncomingRelayMessage message
 
 /// 待确认队列中的一条消息。
 class _PendingMessage {
-  const _PendingMessage(this.id, this.payload);
+  _PendingMessage(this.id, this.payload, {required this.background});
   final String id;
   final String payload;
+  final bool background;
+
+  /// 已在当前连接上发出，等中继回 `stored`。
+  bool sent = false;
 }
+
+/// 最近发出的一帧：发出的时刻；是 ack 时还有被确认的消息 ID。
+typedef _SentFrame = ({Duration at, String? ackId});
 
 class SessionClient {
   SessionClient({
@@ -49,7 +56,15 @@ class SessionClient {
     ],
     this.pingInterval = const Duration(seconds: 25),
     this.pongTimeout = const Duration(seconds: 10),
-  });
+    this.rateWindow = const Duration(seconds: 12),
+    this.maxQueuedFrames = 90,
+    Duration Function()? clock,
+  }) : _clock = clock ?? _monotonicClock();
+
+  static Duration Function() _monotonicClock() {
+    final watch = Stopwatch()..start();
+    return () => watch.elapsed;
+  }
 
   /// 中继地址，例如 `wss://whisper.tommydeng.org`。
   final Uri baseUri;
@@ -64,6 +79,16 @@ class SessionClient {
   final List<Duration> backoff;
   final Duration pingInterval;
   final Duration pongTimeout;
+
+  /// 任意 [rateWindow] 内最多发出 [maxQueuedFrames] 帧排队的消息和 ack，其余等着。
+  ///
+  /// 中继每条连接每 10 秒最多收 120 帧，超过的直接丢弃，也不说丢的是哪一帧。
+  /// 这里窗口长 2 秒，留给网络抖动；少 30 帧，留给不排队的通话信令和心跳。
+  final Duration rateWindow;
+  final int maxQueuedFrames;
+
+  /// 只增不减的时钟，测试里换成假时钟。
+  final Duration Function() _clock;
 
   // =========================================================================
   // Private state
@@ -84,6 +109,18 @@ class SessionClient {
   final List<_PendingMessage> _pending = [];
   /// 队列中 id 的集合，用于重复 send 去重。
   final Set<String> _pendingIds = {};
+
+  /// 还没发出的 ack（被确认的消息 ID），只属于当前连接。
+  final List<String> _ackQueue = [];
+
+  /// 最近 [rateWindow] 内在当前连接上发出的帧，按发送顺序。
+  final List<_SentFrame> _recentFrames = [];
+
+  /// 额度用完或被中继限速后，等到它触发再继续发排队的帧。
+  Timer? _resumeTimer;
+
+  /// 正因为被中继限速而暂停。
+  bool _rateLimited = false;
 
   RelayConnection? _connection;
   StreamSubscription<String>? _subscription;
@@ -154,6 +191,7 @@ class SessionClient {
     _pingTimer?.cancel();
     _pongTimeoutTimer?.cancel();
     _reconnectTimer?.cancel();
+    _resetSending();
 
     // Close the connection now so closedByClient is set.
     final connection = _connection;
@@ -175,14 +213,14 @@ class SessionClient {
 
   /// 发送一条需要可靠送达的消息。已连接则立即发出；否则先留在待发队列，
   /// 连上（收到 `welcome`）后按顺序发出。收到 `stored` 之前断线的，重连后重发。
-  void send(String id, String payload) {
+  ///
+  /// 发得太密时会排队（见 [rateWindow]）。[background] 用于回执：排在普通消息和
+  /// ack 后面，免得积压很多回执时用户新写的消息要等它们发完。
+  void send(String id, String payload, {bool background = false}) {
     if (_pendingIds.contains(id)) return;
-    _pending.add(_PendingMessage(id, payload));
+    _pending.add(_PendingMessage(id, payload, background: background));
     _pendingIds.add(id);
-
-    if (_state == SessionLinkState.connected && _connectionActive) {
-      _sendFrame({'type': 'msg', 'id': id, 'payload': payload});
-    }
+    _flush();
   }
 
   /// 发送一条临时消息（通话信令）。未连接时返回 false 且不发送、不排队。
@@ -222,6 +260,7 @@ class SessionClient {
     _connection = connection;
     _connectionGeneration++;
     _connectionActive = true;
+    _resetSending();
     final generation = _connectionGeneration;
 
     _subscription = connection.frames.listen(
@@ -257,6 +296,7 @@ class SessionClient {
     _pingTimer?.cancel();
     _pongTimeoutTimer?.cancel();
     _subscription = null;
+    _resetSending();
 
     _setPeerOnline(false);
 
@@ -360,7 +400,7 @@ class SessionClient {
     final peerOnline = json['peerOnline'] == true;
     _setPeerOnline(peerOnline);
 
-    _sendPending();
+    _flush();
 
     _startPingTimer();
   }
@@ -383,6 +423,36 @@ class SessionClient {
         _removePending(id);
       }
     }
+    if (code == 'rate-limited') _handleRateLimited();
+  }
+
+  /// 中继丢了我们的帧，但没说是哪一帧：停一个窗口，再把还没确认的消息和最近的 ack
+  /// 重发一遍。中继按 ID 去重，重复的不会造成影响。
+  void _handleRateLimited() {
+    if (_rateLimited) return;
+    _rateLimited = true;
+    for (final message in _pending) {
+      message.sent = false;
+    }
+    _pruneRecentFrames();
+    _ackQueue.insertAll(0, [
+      for (final frame in _recentFrames) ?frame.ackId,
+    ]);
+    _resumeAfter(rateWindow);
+  }
+
+  void _resumeAfter(Duration delay) {
+    _resumeTimer?.cancel();
+    _resumeTimer = Timer(delay, () {
+      _resumeTimer = null;
+      _rateLimited = false;
+      _flush();
+    });
+  }
+
+  void _pruneRecentFrames() {
+    final now = _clock();
+    _recentFrames.removeWhere((frame) => now - frame.at >= rateWindow);
   }
 
   void _handleMsg(Map<String, dynamic> json, int generation) {
@@ -427,7 +497,8 @@ class SessionClient {
     unawaited(result.then((_) {
       _processingMessage = false;
       if (_connectionActive && generation == _connectionGeneration) {
-        _sendFrame({'type': 'ack', 'id': message.id});
+        _ackQueue.add(message.id);
+        _flush();
       }
       _drainMessageQueue();
     }, onError: (_) {
@@ -440,9 +511,52 @@ class SessionClient {
   // Private: helpers
   // =========================================================================
 
-  void _sendPending() {
+  /// 在限速以内把排着的帧发出去：先普通消息，再 ack，最后后台消息。
+  void _flush() {
+    if (_state != SessionLinkState.connected ||
+        !_connectionActive ||
+        _resumeTimer != null) {
+      return;
+    }
+    _pruneRecentFrames();
+    while (_recentFrames.length < maxQueuedFrames) {
+      final message = _nextUnsent(background: false);
+      if (message != null) {
+        _sendMessage(message);
+      } else if (_ackQueue.isNotEmpty) {
+        final id = _ackQueue.removeAt(0);
+        _sendFrame({'type': 'ack', 'id': id}, ackId: id);
+      } else {
+        final receipt = _nextUnsent(background: true);
+        if (receipt == null) return;
+        _sendMessage(receipt);
+      }
+    }
+    // 额度用完：等最早的一帧过期
+    _resumeAfter(rateWindow - (_clock() - _recentFrames.first.at));
+  }
+
+  _PendingMessage? _nextUnsent({required bool background}) {
     for (final message in _pending) {
-      _sendFrame({'type': 'msg', 'id': message.id, 'payload': message.payload});
+      if (!message.sent && message.background == background) return message;
+    }
+    return null;
+  }
+
+  void _sendMessage(_PendingMessage message) {
+    message.sent = true;
+    _sendFrame({'type': 'msg', 'id': message.id, 'payload': message.payload});
+  }
+
+  /// 换连接或断开时调用：中继按连接限速，没发出的 ack 也只属于原来的连接。
+  void _resetSending() {
+    _recentFrames.clear();
+    _resumeTimer?.cancel();
+    _resumeTimer = null;
+    _rateLimited = false;
+    _ackQueue.clear();
+    for (final message in _pending) {
+      message.sent = false;
     }
   }
 
@@ -451,8 +565,9 @@ class SessionClient {
     _pendingIds.remove(id);
   }
 
-  void _sendFrame(Map<String, dynamic> frame) {
+  void _sendFrame(Map<String, dynamic> frame, {String? ackId}) {
     if (!_connectionActive) return;
+    _recentFrames.add((at: _clock(), ackId: ackId));
     try {
       _connection?.send(jsonEncode(frame));
     } catch (_) {

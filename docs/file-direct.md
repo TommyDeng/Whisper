@@ -77,7 +77,7 @@ ICE 候选的缓冲与补发规则与通话相同：自己的 offer/answer 发�
 
 ## 端到端加密与数据通道协议
 
-加密完全复用 `FileCipher` / `FileReceiver`：1 MiB 明文一块，XChaCha20-Poly1305，BLAKE2b-256 整文件哈希。`FileReceiver` 的 size 上限改为 100 GiB（中转下载仍由 `FileRelayTransfer` 在调用前按 100 MiB 拒绝）。任何时候内存里最多一个密文块再加若干个 16 KiB 的数据通道分片，不把整个文件读进内存。
+加密完全复用 `FileCipher` / `FileReceiver`：1 MiB 明文一块，XChaCha20-Poly1305，BLAKE2b-256 整文件哈希。接收方边收边算哈希，收完不再重读一遍，否则大文件会超过 `progressTimeout`。`FileReceiver` 的 size 上限改为 100 GiB（中转下载仍由 `FileRelayTransfer` 在调用前按 100 MiB 拒绝）。任何时候内存里最多一个密文块再加若干个 16 KiB 的数据通道分片，不把整个文件读进内存。
 
 WebRTC 数据通道是可靠、有序的，标签为 `whisper-file`。一条密文块可能超过数据通道单条消息上限，所以按 `fragmentSize = 16 KiB` 切开再发。发送前按 `bufferedAmount` 做背压（高水位 1 MiB，低水位 256 KiB）。
 

@@ -6,6 +6,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:whisper/app_services.dart';
 import 'package:whisper/contact/contact.dart';
 import 'package:whisper/files/file_cipher.dart';
 import 'package:whisper/files/file_offer.dart';
@@ -566,6 +567,38 @@ void main() {
         what: '聊天界面加载完',
       );
     }
+
+    testWidgets('窗口不在前台时收到的消息不算读过，回到前台才算', (tester) async {
+      final focus = AppServices.instance.uiFocus;
+      addTearDown(() {
+        focus.windowHidden = false;
+        focus.windowFocused = true;
+      });
+      focus.windowHidden = true;
+      await tester.runAsync(
+        () => fromBob(
+          'in-hidden',
+          const ChatContent.text('看不到', sentAt: 1, burn: true),
+        ),
+      );
+      await pumpChat(tester);
+      expect(find.text('看不到'), findsOneWidget);
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect((await LocalDatabase.getMessage('in-hidden'))!.read, isFalse);
+      });
+
+      focus.windowHidden = false;
+      var read = false;
+      for (var i = 0; i < 100 && !read; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          read = (await LocalDatabase.getMessage('in-hidden'))!.read;
+        });
+      }
+      expect(read, isTrue);
+    });
 
     Future<T> real<T>(WidgetTester tester, Future<T> Function() action) async {
       final result = await tester.runAsync(action);

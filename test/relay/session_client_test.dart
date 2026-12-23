@@ -21,6 +21,7 @@ SessionClient _client(
   ],
   Duration pingInterval = _longInterval,
   Duration pongTimeout = const Duration(seconds: 10),
+  Duration Function()? clock,
 }) {
   return SessionClient(
     baseUri: Uri.parse('wss://relay.test'),
@@ -31,6 +32,7 @@ SessionClient _client(
     backoff: backoff,
     pingInterval: pingInterval,
     pongTimeout: pongTimeout,
+    clock: clock,
   );
 }
 
@@ -325,6 +327,121 @@ void main() {
         ]);
         expect(client.pendingIds, ['m4'], reason: 'queue-full 可以稍后重试，其余三种重发也不会成功');
         expect(client.state, SessionLinkState.connected);
+
+        client.stop();
+        async.flushMicrotasks();
+      });
+    });
+  });
+
+  group('发送速率', () {
+    test('一个窗口内最多发 90 帧，其余等额度空出来再发，顺序不变', () {
+      fakeAsync((async) {
+        final relay = FakeRelay();
+        final client = _client(relay, clock: () => async.elapsed);
+        final connection = _connect(async, relay, client);
+
+        for (var i = 0; i < 200; i++) {
+          client.send('m$i', 'x');
+        }
+        async.flushMicrotasks();
+        expect(connection.sentOfType('msg'), hasLength(90));
+
+        async.elapse(const Duration(seconds: 11));
+        expect(connection.sentOfType('msg'), hasLength(90));
+        async.elapse(const Duration(seconds: 1));
+        expect(connection.sentOfType('msg'), hasLength(180));
+        async.elapse(const Duration(seconds: 12));
+        expect(
+          connection.sentOfType('msg').map((frame) => frame['id']),
+          [for (var i = 0; i < 200; i++) 'm$i'],
+        );
+
+        client.stop();
+        async.flushMicrotasks();
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+
+    test('排队时先发普通消息，再发 ack，最后发后台消息；通话信令不排队', () {
+      fakeAsync((async) {
+        final relay = FakeRelay();
+        final client = _client(relay, clock: () => async.elapsed);
+        final connection = _connect(async, relay, client);
+        for (var i = 0; i < 90; i++) {
+          client.send('fill$i', 'x');
+        }
+        async.flushMicrotasks();
+
+        client.send('receipt', 'r', background: true);
+        connection.push({'type': 'msg', 'id': 'in', 'payload': 'p', 'ts': 1});
+        async.flushMicrotasks();
+        client.send('typed', 't');
+        expect(client.sendEphemeral('call', 'c'), isTrue);
+        expect(connection.sent, hasLength(91));
+        expect(connection.sent.last['id'], 'call');
+
+        async.elapse(const Duration(seconds: 12));
+        expect(connection.sent.skip(91).map((frame) => frame['id']), [
+          'typed',
+          'in',
+          'receipt',
+        ]);
+
+        client.stop();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('被中继限速：停一个窗口，再重发没确认的消息和最近的 ack', () {
+      fakeAsync((async) {
+        final relay = FakeRelay();
+        final client = _client(relay, clock: () => async.elapsed);
+        final connection = _connect(async, relay, client);
+        client.send('m1', 'one');
+        client.send('m2', 'two');
+        connection.push({'type': 'msg', 'id': 'in', 'payload': 'p', 'ts': 1});
+        async.flushMicrotasks();
+        expect(connection.sent, hasLength(3));
+
+        connection.push({'type': 'error', 'error': 'rate-limited'});
+        connection.push({'type': 'error', 'error': 'rate-limited'});
+        connection.push({'type': 'stored', 'id': 'm1'});
+        async.flushMicrotasks();
+        client.send('m3', 'three');
+        async.elapse(const Duration(seconds: 11));
+        expect(connection.sent, hasLength(3), reason: '暂停期间不发');
+
+        async.elapse(const Duration(seconds: 1));
+        expect(connection.sent.skip(3).map((f) => (f['type'], f['id'])), [
+          ('msg', 'm2'),
+          ('msg', 'm3'),
+          ('ack', 'in'),
+        ]);
+
+        client.stop();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('重连后额度重新计算，没确认的消息全部重发', () {
+      fakeAsync((async) {
+        final relay = FakeRelay();
+        final client = _client(relay, clock: () => async.elapsed);
+        final first = _connect(async, relay, client);
+        for (var i = 0; i < 100; i++) {
+          client.send('m$i', 'x');
+        }
+        async.flushMicrotasks();
+        expect(first.sentOfType('msg'), hasLength(90));
+
+        first.drop();
+        async.elapse(const Duration(seconds: 1));
+        relay.last.push(_welcome());
+        async.flushMicrotasks();
+        expect(relay.connections, hasLength(2));
+        expect(relay.last.sentOfType('msg'), hasLength(90));
+        expect(relay.last.sentOfType('msg').first['id'], 'm0');
 
         client.stop();
         async.flushMicrotasks();

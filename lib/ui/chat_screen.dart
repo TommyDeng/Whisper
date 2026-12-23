@@ -301,7 +301,14 @@ class _ChatScreenState extends State<ChatScreen> {
     _scrollController.addListener(_onScroll);
     unawaited(_loadMessages());
     unawaited(_loadLocalPaths());
-    AppServices.instance.uiFocus.enterSession(_sessionId);
+    AppServices.instance.uiFocus
+      ..enterSession(_sessionId)
+      ..addListener(_onFocusChanged);
+  }
+
+  /// 窗口回到前台：不在的时候收到的消息这时才算读过。
+  void _onFocusChanged() {
+    if (AppServices.instance.uiFocus.userIsLooking) unawaited(_loadMessages());
   }
 
   void _onScroll() {
@@ -326,7 +333,9 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
-    AppServices.instance.uiFocus.leaveSession(_sessionId);
+    AppServices.instance.uiFocus
+      ..removeListener(_onFocusChanged)
+      ..leaveSession(_sessionId);
     unawaited(_messageSub?.cancel());
     unawaited(_fileSub?.cancel());
     // 离开聊天时，读过的阅后即焚消息从本机删除
@@ -367,8 +376,10 @@ class _ChatScreenState extends State<ChatScreen> {
           _localPaths = paths;
           _isLoading = false;
         });
-        // 消息已经显示在屏幕上，算读过；阅后即焚的会通知对方删除
-        if (messages.any((message) => !message.isSent)) {
+        // 消息已经显示在屏幕上，算读过；阅后即焚的会通知对方删除。
+        // 窗口在后台或关到托盘时用户看不到，等回到前台（_onFocusChanged）再标。
+        if (AppServices.instance.uiFocus.userIsLooking &&
+            messages.any((message) => !message.isSent)) {
           try {
             await _messaging.markRead(widget.contact);
             widget.onRead?.call();

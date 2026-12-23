@@ -260,6 +260,24 @@ void main() {
       expect(await partOf(target).exists(), isFalse);
     }
 
+    test('finish 不重读临时文件：哈希是边收边算的', () async {
+      final file = await source(_pattern(_mib + 9));
+      final keys = FileKeys.random();
+      final chunks = await sealAll(file, keys);
+      final target = File('${dir.path}/out.bin');
+      final receiver = await FileReceiver.open(
+        target: target,
+        keys: keys,
+        size: await file.length(),
+        hash: await FileCipher.hashFile(file),
+      );
+      await receiver.addChunk(0, chunks[0]);
+      await receiver.addChunk(1, chunks[1]);
+      // 同样长度的另一份内容：重读的话哈希就对不上了
+      await partOf(target).writeAsBytes(List.filled(_mib + 9, 7));
+      expect((await receiver.finish()).path, target.path);
+    });
+
     test('空文件', () => receiveWhole(0));
     test('不足一块', () => receiveWhole(777));
     test('正好一块', () => receiveWhole(_mib));

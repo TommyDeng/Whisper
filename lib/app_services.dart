@@ -161,11 +161,14 @@ class AppServices {
   }
 
   /// 本地保留策略：超过 7 天的消息删除；上次没来得及清的已读焚毁消息删除。
+  /// 正开着的会话不清焚毁消息，离开那个聊天时才清。
   Future<void> _applyRetention() async {
     unawaited(chatImages.prune().catchError((Object _) {}));
     try {
       await messaging.purgeExpired();
-      await messaging.purgeBurned();
+      await messaging.purgeBurned(
+        exceptSessionId: uiFocus.visibleSessionId,
+      );
     } catch (_) {
       // 这次没清成，下个小时再试
     }
