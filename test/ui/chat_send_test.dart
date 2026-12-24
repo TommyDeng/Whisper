@@ -42,6 +42,7 @@ void main() {
   late _FakePicker picker;
   late Directory dir;
   Future<void> Function(String path)? reveal;
+  Future<bool> Function(String path)? exists;
 
   setUpAll(() {
     sqfliteFfiInit();
@@ -96,6 +97,7 @@ void main() {
     paste = _FakePaste();
     picker = _FakePicker();
     reveal = null;
+    exists = null;
     dir = await Directory.systemTemp.createTemp('whisper_send_');
   });
 
@@ -106,10 +108,9 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  String source(String name) =>
-      (File('${dir.path}${Platform.pathSeparator}$name')
-            ..writeAsBytesSync(List.filled(10, 1)))
-          .path;
+  String source(String name) => (File(
+    '${dir.path}${Platform.pathSeparator}$name',
+  )..writeAsBytesSync(List.filled(10, 1))).path;
 
   Future<void> pumpUntil(
     WidgetTester tester,
@@ -140,6 +141,7 @@ void main() {
           drafts: drafts,
           pasteSource: paste,
           revealFile: reveal,
+          fileExists: exists,
         ),
       ),
     );
@@ -313,6 +315,63 @@ void main() {
     });
   });
 
+  group('本地文件检查', () {
+    testWidgets('一直不返回：消息照样显示，新消息也能显示；晚到的结果只改那张卡片', (tester) async {
+      final slow = source('慢.txt');
+      final gone = source('没了.txt');
+      await tester.runAsync(() async {
+        await files.sendViaRelay(bob, File(slow));
+        await files.sendViaRelay(bob, File(gone));
+        await messaging.sendText(bob, '旧消息');
+      });
+      final gates = {slow: Completer<bool>(), gone: Completer<bool>()};
+      var checks = 0;
+      exists = (path) {
+        checks++;
+        return gates[path]!.future;
+      };
+
+      await pumpChat(tester, bob);
+      expect(find.text('旧消息'), findsOneWidget);
+      // 没查完先当作在
+      expect(find.text('打开所在位置'), findsNWidgets(2));
+
+      await tester.runAsync(() => messaging.sendText(bob, '新消息'));
+      await pumpUntil(
+        tester,
+        () => find.text('新消息').evaluate().isNotEmpty,
+        what: '新消息',
+      );
+      // 关掉再打开，不重复去查还没返回的
+      await pumpChat(tester, carol);
+      await pumpChat(tester, bob);
+      expect(checks, 2);
+
+      final text = tester.widget(find.widgetWithText(ChatBubble, '新消息'));
+      gates[gone]!.complete(false);
+      await tester.pump();
+      await tester.pump();
+      expect(find.text(kSourceFileMissing), findsOneWidget);
+      expect(find.text('打开所在位置'), findsOneWidget);
+      expect(tester.widget(find.widgetWithText(ChatBubble, '新消息')), same(text));
+      gates[slow]!.complete(true);
+      await tester.pump();
+      expect(find.text('打开所在位置'), findsOneWidget);
+    });
+
+    testWidgets('很快查完：第一次画出来就是“已不在”，不闪', (tester) async {
+      final gone = source('没了.txt');
+      await tester.runAsync(() => files.sendViaRelay(bob, File(gone)));
+      exists = (_) async {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        return false;
+      };
+      await pumpChat(tester, bob); // 停在消息刚画出来那一帧
+      expect(find.text(kSourceFileMissing), findsOneWidget);
+      expect(find.text('打开所在位置'), findsNothing);
+    });
+  });
+
   group('附件', () {
     testWidgets('拖入三个，去掉一个再回车：只发两个，文字也发出，只问一次', (tester) async {
       await pumpChat(tester, bob);
@@ -334,11 +393,10 @@ void main() {
         what: '两个文件一条文字',
       );
       final messages = await sent(tester, bob);
-      expect({for (final m in messages) m.file?.name ?? m.text}, {
-        '看一下',
-        '1.txt',
-        '3.txt',
-      });
+      expect(
+        {for (final m in messages) m.file?.name ?? m.text},
+        {'看一下', '1.txt', '3.txt'},
+      );
       expect(find.text(kRelayConfirmTitle), findsNothing);
       expect(File('${dir.path}/2.txt').existsSync(), isTrue);
     });
@@ -491,10 +549,11 @@ void main() {
       await pumpChat(tester, carol);
       gate.complete();
       var done = <ChatMessage>[];
-      for (var i = 0; 
-          i < 200 &&
-              (done.length < 2 || files.uploads(bob.sessionId).length > 1);
-          i++) {
+      for (
+        var i = 0;
+        i < 200 && (done.length < 2 || files.uploads(bob.sessionId).length > 1);
+        i++
+      ) {
         await tester.pump(const Duration(milliseconds: 10));
         done = await sent(tester, bob);
       }
@@ -558,9 +617,7 @@ void main() {
         what: '文件气泡',
       );
       for (var i = 0; i < 3; i++) {
-        await tester.tap(
-          find.widgetWithText(TextButton, '打开所在位置'),
-        );
+        await tester.tap(find.widgetWithText(TextButton, '打开所在位置'));
         await tester.pump();
       }
       expect(reveals, 1);

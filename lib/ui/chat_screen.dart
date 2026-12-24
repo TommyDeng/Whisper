@@ -234,6 +234,9 @@ class ChatScreen extends StatefulWidget {
   /// 用系统程序打开文件（播放视频）；测试时替换。
   final Future<void> Function(String path)? openFile;
   final Future<bool> Function(String path)? copyImage;
+
+  /// 查本地文件在不在；测试时替换。
+  final Future<bool> Function(String path)? fileExists;
   final ChatDrafts? drafts;
   final PasteSource pasteSource;
   final ViewerWindow viewerWindow;
@@ -254,6 +257,7 @@ class ChatScreen extends StatefulWidget {
     this.revealFile,
     this.openFile,
     this.copyImage,
+    this.fileExists,
     this.drafts,
     this.pasteSource = const PasteSource(),
     this.viewerWindow = const ViewerWindow(),
@@ -292,8 +296,17 @@ class _ChatScreenState extends State<ChatScreen> {
   List<ChatMessage> _messages = [];
   Map<String, String> _localPaths = {};
 
-  /// 已经查过在不在的本地文件：路径 → 不在了。在后台查，重画时只看结果。
-  final _missing = <String, bool>{};
+  /// 本地文件是不是不在了（路径 → 结果）。在后台查，没查完先当作在；
+  /// 每张卡片只听自己那个。
+  final _missing = <String, ValueNotifier<bool>>{};
+
+  /// 开始查过的路径；等它最多等 [_checkGrace]。
+  final _checked = <String, Future<void>>{};
+  static const _checkGrace = Duration(milliseconds: 100);
+
+  /// 正在查的路径，各个聊天页共用：查一个连不上的盘会占住一个系统线程，
+  /// 反复打开聊天不能越占越多。
+  static final _checking = <String, Future<bool>>{};
   late bool _verified = widget.contact.isVerified;
   late bool _burn = widget.contact.burnAfterRead;
   bool _dropHover = false; // 正有文件拖到窗口上方
@@ -327,7 +340,9 @@ class _ChatScreenState extends State<ChatScreen> {
       ..enterSession(_sessionId)
       ..addListener(_onFocusChanged);
     // 离开期间有文件直传不了，回来时接着问
-    WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_askQueued()));
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => unawaited(_askQueued()),
+    );
   }
 
   /// 窗口回到前台：不在的时候收到的消息这时才算读过。
@@ -335,7 +350,9 @@ class _ChatScreenState extends State<ChatScreen> {
     if (!AppServices.instance.uiFocus.userIsLooking) return;
     unawaited(_loadMessages());
     // 在别的窗口里可能删了或移走了文件
-    unawaited(_checkFiles(_localPaths.values, again: true));
+    for (final path in {..._localPaths.values}) {
+      unawaited(_check(path));
+    }
   }
 
   void _onScroll() {
@@ -373,6 +390,9 @@ class _ChatScreenState extends State<ChatScreen> {
     );
     _scrollController.dispose();
     _busy.dispose();
+    for (final missing in _missing.values) {
+      missing.dispose();
+    }
     _focusNode.dispose();
     super.dispose();
   }
@@ -397,7 +417,7 @@ class _ChatScreenState extends State<ChatScreen> {
         try {
           paths = await _files.localPaths(_sessionId);
         } catch (_) {}
-        await _checkFiles(paths.values);
+        await _checkNew(paths);
         if (!mounted) return;
         setState(() {
           _messages = messages;
@@ -429,29 +449,43 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (_) {
       return;
     }
-    await _checkFiles(paths.values);
+    await _checkNew(paths);
     if (!mounted) return;
     setState(() => _localPaths = paths);
   }
 
-  /// 在后台查本地文件还在不在。[again] 为 false 时只查没查过的。
-  Future<void> _checkFiles(Iterable<String> paths, {bool again = false}) async {
-    final todo = {
-      for (final path in paths)
-        if (again || !_missing.containsKey(path)) path,
-    };
-    if (todo.isEmpty) return;
-    final found = await Future.wait([
-      for (final path in todo)
-        File(path).exists().catchError((Object _) => false),
+  ValueNotifier<bool> _missingOf(String path) =>
+      _missing.putIfAbsent(path, () => ValueNotifier(false));
+
+  /// 让 [paths]（消息 ID → 路径）里没查过的开始检查，最多等 [_checkGrace]。
+  ///
+  /// 本地磁盘很快就有结果，等一下就不会先画成“在”再跳成“不在”。休眠的外接硬盘、
+  /// 连不上的网络盘可能要几十秒，不能让消息陪着等：晚到的结果只改那张卡片。
+  Future<void> _checkNew(Map<String, String> paths) async {
+    await Future.wait([
+      for (final MapEntry(key: id, value: path) in paths.entries)
+        // 新出现的消息要重新查：可能又存到了以前删掉的位置
+        if (_localPaths[id] != path || !_checked.containsKey(path))
+          _checked[path] = _check(path).timeout(_checkGrace, onTimeout: () {})
+        else
+          _checked[path]!,
     ]);
-    if (!mounted) return;
-    var changed = false;
-    for (final (index, path) in todo.indexed) {
-      changed = _missing[path] != !found[index] || changed;
-      _missing[path] = !found[index];
+  }
+
+  Future<void> _check(String path) async {
+    final exists = await (_checking[path] ??= _exists(path).whenComplete(() {
+      // 不能把 remove 的返回值交出去：那就是这个 future 自己，会一直等自己
+      _checking.remove(path);
+    }));
+    if (mounted) _missingOf(path).value = !exists;
+  }
+
+  Future<bool> _exists(String path) async {
+    try {
+      return await (widget.fileExists?.call(path) ?? File(path).exists());
+    } catch (_) {
+      return false;
     }
-    if (changed) setState(() {});
   }
 
   // --- 发送 -----------------------------------------------------------------
@@ -682,7 +716,7 @@ class _ChatScreenState extends State<ChatScreen> {
       await reveal(path);
     } catch (_) {
       _toast('无法打开所在位置。');
-      unawaited(_checkFiles([path], again: true));
+      unawaited(_check(path));
     }
   }
 
@@ -692,7 +726,7 @@ class _ChatScreenState extends State<ChatScreen> {
       await open(path);
     } catch (_) {
       _toast('无法打开这个文件。');
-      unawaited(_checkFiles([path], again: true));
+      unawaited(_check(path));
     }
   }
 
@@ -724,7 +758,7 @@ class _ChatScreenState extends State<ChatScreen> {
       for (final message in _messages)
         if (message.file case final file? when isImageFileName(file.safeName))
           if (_localPaths[message.id] case final path?
-              when _missing[path] != true)
+              when !_missingOf(path).value)
             ViewerImage(id: message.id, path: path, name: file.safeName),
     ];
     final initial = images.indexWhere((image) => image.id == messageId);
@@ -1171,7 +1205,6 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget _buildFileItem(ChatMessage message) {
     final file = message.file!;
     final path = _localPaths[message.id];
-    final missing = path != null && (_missing[path] ?? false);
     final download = _files.downloadState(message.id);
     final busy = _busy.of(message.id);
     // 点了要调系统接口的都走这里：立刻显示进行中，没结束再点无效
@@ -1184,48 +1217,54 @@ class _ChatScreenState extends State<ChatScreen> {
         status: message.status,
         burn: message.burn,
         child: ListenableBuilder(
-          listenable: busy,
-          builder: (context, _) => FileMessageBody(
-            name: file.safeName,
-            size: file.size,
-            isSent: message.isSent,
-            isDirect: file.isDirect,
-            localPath: path,
-            localMissing: missing,
-            downloadProgress: download?.progress,
-            downloadTotal: download?.total,
-            downloadError: download?.error,
-            busy: busy.showing,
-            onDownload:
-                message.isSent ||
-                    path != null ||
-                    download != null ||
-                    file.isDirect
-                ? null
-                : run(() => _download(message)),
-            onCancelDownload: download != null && !download.failed
-                ? () => _files.cancel(download.id)
-                : null,
-            onRetry: download != null && download.failed
-                ? run(() => _download(message))
-                : null,
-            onDismiss: download != null && download.failed
-                ? () => _files.cancel(download.id)
-                : null,
-            onReveal: path != null && !missing
-                ? run(() => _reveal(path))
-                : null,
-            onViewImage: path == null
-                ? null
-                : (rect, token) => _viewImage(message.id, rect, token),
-            onCopyImage: path != null ? run(() => _copyImage(path)) : null,
-            onSaveImage: path != null
-                ? run(() => _saveImage(path, file.safeName))
-                : null,
-            onOpen: path != null && !missing
-                ? run(() => _openFile(path))
-                : null,
-          ),
+          listenable: Listenable.merge([
+            busy,
+            if (path != null) _missingOf(path),
+          ]),
+          builder: (context, _) {
+            final missing = path != null && _missingOf(path).value;
+            return FileMessageBody(
+              name: file.safeName,
+              size: file.size,
+              isSent: message.isSent,
+              isDirect: file.isDirect,
+              localPath: path,
+              localMissing: missing,
+              downloadProgress: download?.progress,
+              downloadTotal: download?.total,
+              downloadError: download?.error,
+              busy: busy.showing,
+              onDownload:
+                  message.isSent ||
+                      path != null ||
+                      download != null ||
+                      file.isDirect
+                  ? null
+                  : run(() => _download(message)),
+              onCancelDownload: download != null && !download.failed
+                  ? () => _files.cancel(download.id)
+                  : null,
+              onRetry: download != null && download.failed
+                  ? run(() => _download(message))
+                  : null,
+              onDismiss: download != null && download.failed
+                  ? () => _files.cancel(download.id)
+                  : null,
+              onReveal: path != null && !missing
+                  ? run(() => _reveal(path))
+                  : null,
+              onViewImage: path == null
+                  ? null
+                  : (rect, token) => _viewImage(message.id, rect, token),
+              onCopyImage: path != null ? run(() => _copyImage(path)) : null,
+              onSaveImage: path != null
+                  ? run(() => _saveImage(path, file.safeName))
+                  : null,
+              onOpen: path != null && !missing
+                  ? run(() => _openFile(path))
+                  : null,
+            );
+          },
         ),
       ),
     );
