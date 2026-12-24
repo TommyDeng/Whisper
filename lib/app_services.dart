@@ -30,6 +30,7 @@ import 'relay/ws_connector.dart';
 import 'session/rtc_config.dart';
 import 'storage/app_database.dart';
 import 'storage/settings_store.dart';
+import 'ui/next_frame.dart';
 import 'ui/ui_focus.dart';
 import 'update/app_update.dart';
 import 'update/update_checker.dart';
@@ -99,6 +100,7 @@ class AppServices {
   late final CallService calls = CallService(
     transport: MessagingCallTransport(messaging),
     createMedia: _createCallMedia,
+    nextFrame: nextFrame,
   );
 
   final _callPaths = StreamController<IcePathType?>.broadcast();

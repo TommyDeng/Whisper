@@ -20,7 +20,23 @@ Contact _contact() => Contact(
       peerRole: 'a',
     );
 
+class _NoTransport implements CallTransport {
+  @override
+  Future<String?> send(Contact contact, String body) async => null;
+
+  @override
+  Stream<IncomingCallSignal> get incoming => const Stream.empty();
+
+  @override
+  Stream<({String sessionId, String id})> get dropped => const Stream.empty();
+}
+
 void main() {
+  final calls = CallService(
+    transport: _NoTransport(),
+    createMedia: (_) => throw UnimplementedError(),
+  );
+
   testWidgets('通话中输入框仍可输入，通话条只在顶部', (tester) async {
     const inputKey = Key('chat-input');
     final now = DateTime(2026, 1, 1, 12, 0, 30);
@@ -31,6 +47,7 @@ void main() {
           body: Column(
             children: [
               CallBar(
+                calls: calls,
                 snapshot: CallSnapshot(
                   phase: CallPhase.active,
                   contact: _contact(),
@@ -70,6 +87,7 @@ void main() {
           body: Column(
             children: [
               CallBar(
+                calls: calls,
                 snapshot: CallSnapshot(phase: CallPhase.incoming, contact: _contact()),
                 path: null,
                 micLevel: 0,
@@ -87,11 +105,12 @@ void main() {
     expect(find.text('hi'), findsOneWidget);
   });
 
-  testWidgets('播放设备直接写在通话条上，不用悬停', (tester) async {
-    Widget bar(CallAudioStats stats) => MaterialApp(
+  testWidgets('播放设备写在“详情”里，不用悬停；没展开时不显示', (tester) async {
+    Widget bar(CallAudioStats stats, {bool showDetails = true}) => MaterialApp(
       theme: AppTheme.dark,
       home: Scaffold(
         body: CallBar(
+          calls: calls,
           snapshot: CallSnapshot(
             phase: CallPhase.active,
             contact: _contact(),
@@ -101,14 +120,19 @@ void main() {
           path: IcePathType.lan,
           micLevel: 0,
           audioStats: stats,
+          showDetails: showDetails,
+          onToggleDetails: () {},
           now: DateTime(2026, 1, 1, 12, 0, 30),
         ),
       ),
     );
 
-    await tester.pumpWidget(
-      bar(const CallAudioStats(playoutDevice: '扬声器 (Realtek(R) Audio)')),
-    );
+    const stats = CallAudioStats(playoutDevice: '扬声器 (Realtek(R) Audio)');
+    await tester.pumpWidget(bar(stats, showDetails: false));
+    expect(find.textContaining('播放设备'), findsNothing);
+    expect(find.text('详情'), findsOneWidget);
+
+    await tester.pumpWidget(bar(stats));
     expect(find.text('播放设备：扬声器 (Realtek(R) Audio)'), findsOneWidget);
     expect(find.byType(Tooltip), findsNothing);
 

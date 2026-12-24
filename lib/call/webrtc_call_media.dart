@@ -12,14 +12,12 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import '../desktop/window_attention.dart';
 import '../voice/ice_strategy.dart';
 import 'call_audio.dart';
+import 'call_devices.dart';
 import 'call_service.dart';
 import 'call_signal.dart';
 
 /// 取 ICE 服务器配置（STUN，以及拿得到的话 TURN 临时凭据）。
 typedef IceConfigLoader = Future<Map<String, dynamic>> Function();
-
-/// 系统当前的默认输出 / 输入设备 id；拿不到的为 null。
-typedef SystemAudioDefaults = ({String? output, String? input});
 
 /// 向原生层问系统默认设备。只有 Windows 需要：那里枚举出来的设备既没有
 /// 带 default 的名字，顺序也和默认设备无关。
@@ -61,10 +59,21 @@ class WebRtcCallMedia implements CallMedia {
   static const _pathCheckEveryTicks = 5;
   bool _muted = false;
   bool _closed = false;
+
+  /// [close] 被调用时完成，让 [_open] 不再等中继凭据。
+  final _closing = Completer<void>();
+
+  /// 正在打开的麦克风和连接，[close] 要等它收完尾。
+  Future<RTCPeerConnection>? _opening;
   IcePathType? _path;
 
-  /// 实际选中的播放设备名，显示在通话诊断里；没有指定设备时是「系统默认」。
-  String? _playoutLabel;
+  late final _devices = CallDevices(
+    enumerate: _enumerateDevices,
+    systemDefaults: loadSystemAudioDefaults,
+    selectInput: Helper.selectAudioInput,
+    selectOutput: Helper.selectAudioOutput,
+    fallbackToFirst: !Platform.isWindows,
+  );
 
   @override
   Stream<CallCandidate> get candidates => _candidates.stream;
@@ -177,8 +186,14 @@ class WebRtcCallMedia implements CallMedia {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _closing.complete();
     _levelTimer?.cancel();
     _levelTimer = null;
+    // 刚开始打开就挂断：麦克风可能还在打开，等它打开完、自己关掉。
+    // 应用退出时靠这个保证音频真的关了（带着没关的连接退出会崩溃）。
+    try {
+      await _opening;
+    } catch (_) {}
     final pc = _pc;
     final local = _local;
     _pc = null;
@@ -217,29 +232,33 @@ class WebRtcCallMedia implements CallMedia {
     await _localRendererChanges.close();
   }
 
-  Future<RTCPeerConnection> _open() async {
+  Future<RTCPeerConnection> _open() {
     if (_closed) throw StateError('已关闭');
+    return _opening = _openConnection();
+  }
+
+  Future<RTCPeerConnection> _openConnection() async {
+    // 取中继凭据要走网络，和打开麦克风同时进行。
+    final loading = loadConfig();
+    unawaited(loading.then<void>((_) {}, onError: (_) {}));
+
     // 不要调用 Helper.ensureAudioSession()：它只有 iOS 实现，桌面端的原生层收到
     // 没有参数的未知方法会抛 std::bad_variant_access，整个进程直接退出。
-    final constraints = await _audioConstraints();
-    final local = await navigator.mediaDevices.getUserMedia({
-      'audio': constraints,
-      'video': false,
-    });
-    if (_closed) {
-      await local.dispose();
-      throw StateError('已关闭');
-    }
-    _local = local;
-    setMuted(_muted);
-    await _selectDefaultDevices();
+    final local = await _openMicrophone();
     await _ensureRemoteRenderer();
     await _ensureLocalRenderer();
     if (_localRendererReady) {
       _localRenderer.srcObject = local;
     }
 
-    final pc = await createPeerConnection(await loadConfig());
+    final config = await Future.any([
+      loading,
+      _closing.future.then<Map<String, dynamic>>(
+        (_) => throw StateError('已关闭'),
+      ),
+    ]);
+    if (_closed) throw StateError('已关闭');
+    final pc = await createPeerConnection(config);
     if (_closed) {
       await pc.close();
       throw StateError('已关闭');
@@ -289,8 +308,28 @@ class WebRtcCallMedia implements CallMedia {
     for (final track in local.getAudioTracks()) {
       await pc.addTrack(track, local);
     }
+    if (_closed) throw StateError('已关闭'); // close() 接着会关掉它
     _startLevelTimer();
     return pc;
+  }
+
+  Future<MediaStream> _openMicrophone() async {
+    await _devices.prepare();
+    if (_closed) throw StateError('已关闭');
+    final local = await navigator.mediaDevices.getUserMedia({
+      'audio': {
+        'echoCancellation': true,
+        'noiseSuppression': true,
+        'autoGainControl': true,
+        ..._devices.constraints,
+      },
+      'video': false,
+    });
+    _local = local;
+    if (_closed) throw StateError('已关闭'); // close() 接着会关掉它
+    setMuted(_muted);
+    await _devices.confirmInput();
+    return local;
   }
 
   Future<void> _ensureRemoteRenderer() async {
@@ -308,27 +347,7 @@ class WebRtcCallMedia implements CallMedia {
     }
   }
 
-  Future<Map<String, dynamic>> _audioConstraints() async {
-    final audio = <String, dynamic>{
-      'echoCancellation': true,
-      'noiseSuppression': true,
-      'autoGainControl': true,
-    };
-    try {
-      final options = await _deviceOptions();
-      final defaults = await loadSystemAudioDefaults();
-      final inputId = _pickRecording(options, defaults);
-      final outputId = _pickPlayout(options, defaults);
-      // flutter_webrtc 桌面端：sourceId 选麦克风，deviceId 选扬声器（在 GetUserAudio 里调用 SetPlayoutDevice）。
-      if (inputId != null) audio['sourceId'] = inputId;
-      if (outputId != null) audio['deviceId'] = outputId;
-    } catch (_) {
-      // 枚举失败就走系统默认
-    }
-    return audio;
-  }
-
-  Future<List<AudioDeviceOption>> _deviceOptions() async {
+  Future<List<AudioDeviceOption>> _enumerateDevices() async {
     final devices = await navigator.mediaDevices.enumerateDevices();
     return [
       for (final device in devices)
@@ -340,62 +359,8 @@ class WebRtcCallMedia implements CallMedia {
     ];
   }
 
-  // Windows 上找不到系统默认设备时宁可不指定，也不取枚举到的第一个：
-  // 第一个常常是显示器之类的设备，声音会被送到用户没在听的地方。
-  String? _pickPlayout(
-    List<AudioDeviceOption> options,
-    SystemAudioDefaults defaults,
-  ) => pickDefaultPlayoutDeviceId(
-    options,
-    systemDefaultId: defaults.output,
-    fallbackToFirst: !Platform.isWindows,
-  );
-
-  String? _pickRecording(
-    List<AudioDeviceOption> options,
-    SystemAudioDefaults defaults,
-  ) => pickDefaultRecordingDeviceId(
-    options,
-    systemDefaultId: defaults.input,
-    fallbackToFirst: !Platform.isWindows,
-  );
-
-  Future<void> _selectDefaultDevices() async {
-    await _selectDefaultRecording();
-    await _selectDefaultPlayout();
-  }
-
-  Future<void> _selectDefaultRecording() async {
-    try {
-      final id = _pickRecording(
-        await _deviceOptions(),
-        await loadSystemAudioDefaults(),
-      );
-      if (id == null || _closed) return;
-      await Helper.selectAudioInput(id);
-    } catch (_) {
-      // 平台不支持或枚举为空时保持系统默认
-    }
-  }
-
-  Future<void> _selectDefaultPlayout() async {
-    try {
-      final options = await _deviceOptions();
-      final id = _pickPlayout(options, await loadSystemAudioDefaults());
-      if (_closed) return;
-      if (id == null) {
-        _playoutLabel = '系统默认';
-        return;
-      }
-      await Helper.selectAudioOutput(id);
-      _playoutLabel = deviceLabelFor(options, id);
-    } catch (_) {
-      // 本机或平台不支持选择输出设备时保持系统默认
-    }
-  }
-
   Future<void> _attachRemoteTrack(RTCTrackEvent event) async {
-    await _selectDefaultPlayout();
+    await _devices.confirmOutput();
     if (_closed || !_remoteRendererReady) return;
     try {
       if (event.streams.isNotEmpty) {
@@ -457,7 +422,7 @@ class WebRtcCallMedia implements CallMedia {
             remoteLevel: stats.remoteLevel,
             bytesReceived: stats.bytesReceived,
             remoteEnergy: stats.remoteEnergy,
-            playoutDevice: _playoutLabel,
+            playoutDevice: _devices.outputLabel,
           ),
         );
       }

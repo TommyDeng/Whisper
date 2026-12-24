@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
@@ -212,70 +213,300 @@ class _CallHostState extends State<CallHost> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    if (_snapshot.phase == CallPhase.idle &&
-        _remoteRenderer == null &&
-        _localRenderer == null) {
-      return widget.child;
-    }
-    return Stack(
-      children: [
-        Column(
-          children: [
-            if (_snapshot.phase != CallPhase.idle)
-              CallBar(
-                snapshot: _snapshot,
-                path: _path,
-                micLevel: _micLevel,
-                audioStats: _audioStats,
-              ),
-            Expanded(child: widget.child),
-          ],
-        ),
-        if (_remoteRenderer != null)
-          Positioned(
-            left: 0,
-            top: 0,
-            width: 1,
-            height: 1,
-            child: IgnorePointer(child: RTCVideoView(_remoteRenderer!)),
-          ),
-        if (_localRenderer != null)
-          Positioned(
-            left: 1,
-            top: 0,
-            width: 1,
-            height: 1,
-            child: IgnorePointer(child: RTCVideoView(_localRenderer!)),
-          ),
-      ],
+    return CallShell(
+      calls: _services.calls,
+      snapshot: _snapshot,
+      path: _path,
+      micLevel: _micLevel,
+      audioStats: _audioStats,
+      remoteRenderer: _remoteRenderer,
+      localRenderer: _localRenderer,
+      child: widget.child,
     );
   }
+}
+
+/// 通话条要不要露出来。自己挂断或拒接的立刻收起；对方那边造成的结束
+/// （拒接、占线、不在线、断线）留着，让用户看见原因。
+bool callBarVisible(CallSnapshot snapshot) => switch (snapshot.phase) {
+  CallPhase.idle => false,
+  CallPhase.ended =>
+    snapshot.endReason != CallEndReason.hangup &&
+        snapshot.endReason != CallEndReason.declined,
+  _ => true,
+};
+
+/// 上面是可以滑入滑出的通话条，下面是整个应用。
+///
+/// 有没有通话，控件树的形状都一样，所以来电、接通、结束都不会重建 [child]：
+/// 打到一半的字、光标和滚动位置不变。
+class CallShell extends StatefulWidget {
+  const CallShell({
+    super.key,
+    required this.calls,
+    required this.snapshot,
+    required this.child,
+    this.path,
+    this.micLevel = 0,
+    this.audioStats = const CallAudioStats(),
+    this.remoteRenderer,
+    this.localRenderer,
+  });
+
+  final CallService calls;
+  final CallSnapshot snapshot;
+  final Widget child;
+  final IcePathType? path;
+  final double micLevel;
+  final CallAudioStats audioStats;
+
+  /// 播放远端声音、挂本端麦克风用的隐藏渲染器。
+  final RTCVideoRenderer? remoteRenderer;
+  final RTCVideoRenderer? localRenderer;
+
+  @override
+  State<CallShell> createState() => _CallShellState();
+}
+
+class _CallShellState extends State<CallShell>
+    with SingleTickerProviderStateMixin {
+  late final _slide = AnimationController(
+    vsync: this,
+    duration: Motion.medium,
+    value: callBarVisible(widget.snapshot) ? 1 : 0,
+  );
+  late final _curve = CurvedAnimation(
+    parent: _slide,
+    curve: Motion.curve,
+    reverseCurve: Motion.curve.flipped,
+  );
+
+  /// 只用来判断焦点在不在通话条里。
+  final _barFocus = FocusNode(
+    debugLabel: 'CallBar',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
+
+  /// 通话条以外最后一个有焦点的控件；收起时焦点在通话条里就还给它。
+  FocusNode? _focusOutside;
+
+  late final _focusActions = <Type, Action<Intent>>{
+    NextFocusIntent: _NextFocus(() => _crossFocus(forward: true)),
+    PreviousFocusIntent: _PreviousFocus(() => _crossFocus(forward: false)),
+  };
+
+  /// 收起的过程中通话已经没了，条上继续显示收起前最后的样子。
+  late CallSnapshot _shown = widget.snapshot;
+  bool _showDetails = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _slide.addStatusListener(_onSlideStatus);
+    FocusManager.instance.addListener(_onFocusMoved);
+  }
+
+  void _onSlideStatus(AnimationStatus status) {
+    // 收完了，把通话条从树上拿掉
+    if (status.isDismissed) setState(() {});
+  }
+
+  void _onFocusMoved() {
+    if (!_barFocus.hasFocus) _focusOutside = FocusManager.instance.primaryFocus;
+  }
+
+  void _returnFocus() {
+    final node = _focusOutside;
+    if (!_barFocus.hasFocus || node == null) return;
+    // 等这一帧画完：通话条先变成不可聚焦，之后再要焦点才不会被它顶掉。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (node.context?.mounted ?? false) node.requestFocus();
+    });
+  }
+
+  /// Tab / Shift+Tab 走到页面或通话条的边上时，换到另一边。
+  ///
+  /// 通话条在导航器外面，而导航器里的 Tab 是闭环，不接管就永远走不到通话条。
+  /// 返回 false 表示不在边上，按平常的顺序走。
+  bool _crossFocus({required bool forward}) {
+    final current = FocusManager.instance.primaryFocus;
+    if (current == null || !callBarVisible(widget.snapshot)) return false;
+    // 通话条的按钮都在一行里，从左到右。
+    final buttons = _barFocus.traversalDescendants.toList()
+      ..sort((a, b) => a.rect.left.compareTo(b.rect.left));
+    if (buttons.isEmpty) return false;
+
+    final inBar = _barFocus.hasFocus;
+    if (inBar && current != (forward ? buttons.last : buttons.first)) {
+      return false;
+    }
+    final page = (inBar ? _focusOutside : current)?.nearestScope;
+    final pageContext = page?.context;
+    if (page == null || pageContext == null || !pageContext.mounted) {
+      return false;
+    }
+    final policy = FocusTraversalGroup.of(pageContext);
+    // 进页面时从头（倒着走就从尾）开始，否则会在输入框和通话条之间来回。
+    final FocusNode? target;
+    if (inBar) {
+      target = forward
+          ? policy.findFirstFocus(page, ignoreCurrentFocus: true)
+          : policy.findLastFocus(page, ignoreCurrentFocus: true);
+    } else {
+      final edge = forward
+          ? policy.findLastFocus(page, ignoreCurrentFocus: true)
+          : policy.findFirstFocus(page, ignoreCurrentFocus: true);
+      if (edge != current) return false;
+      target = forward ? buttons.first : buttons.last;
+    }
+    if (target == null) return false;
+    FocusTraversalPolicy.defaultTraversalRequestFocusCallback(target);
+    return true;
+  }
+
+  @override
+  void didUpdateWidget(CallShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final visible = callBarVisible(widget.snapshot);
+    if (visible) {
+      if (widget.snapshot.callId != _shown.callId) _showDetails = false;
+      _shown = widget.snapshot;
+      // 从第一步开始放，不从 0 开始：点下去的下一帧就要看得见。
+      if (!_slide.isForwardOrCompleted) {
+        _slide.forward(from: math.max(_slide.value, 0.08));
+      }
+    } else if (_slide.isForwardOrCompleted) {
+      _returnFocus();
+      _slide.reverse();
+    }
+  }
+
+  @override
+  void dispose() {
+    FocusManager.instance.removeListener(_onFocusMoved);
+    _curve.dispose();
+    _slide.dispose();
+    _barFocus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final visible = callBarVisible(widget.snapshot);
+    return Actions(
+      actions: _focusActions,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizeTransition(
+                sizeFactor: _curve,
+                alignment: Alignment.bottomCenter,
+                child: _bar(visible),
+              ),
+              Expanded(child: widget.child),
+            ],
+          ),
+          _hiddenRenderer(widget.remoteRenderer, left: 0),
+          _hiddenRenderer(widget.localRenderer, left: 1),
+        ],
+      ),
+    );
+  }
+
+  Widget _bar(bool visible) {
+    if (!visible && _slide.isDismissed) return const SizedBox.shrink();
+    // 点通话条不算点在输入框外面，否则一接听、一挂断输入框就丢焦点。
+    return TextFieldTapRegion(
+      child: Focus(
+        focusNode: _barFocus,
+        includeSemantics: false,
+        descendantsAreFocusable: visible,
+        child: IgnorePointer(
+          ignoring: !visible,
+          child: CallBar(
+            calls: widget.calls,
+            snapshot: _shown,
+            path: widget.path,
+            micLevel: widget.micLevel,
+            audioStats: widget.audioStats,
+            showDetails: _showDetails,
+            onToggleDetails: () => setState(() => _showDetails = !_showDetails),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _hiddenRenderer(RTCVideoRenderer? renderer, {required double left}) {
+    return Positioned(
+      left: left,
+      top: 0,
+      width: 1,
+      height: 1,
+      child: IgnorePointer(
+        child: renderer == null
+            ? const SizedBox.shrink()
+            : RTCVideoView(renderer),
+      ),
+    );
+  }
+}
+
+class _NextFocus extends NextFocusAction {
+  _NextFocus(this.cross);
+
+  final bool Function() cross;
+
+  @override
+  bool invoke(NextFocusIntent intent) => cross() || super.invoke(intent);
+}
+
+class _PreviousFocus extends PreviousFocusAction {
+  _PreviousFocus(this.cross);
+
+  final bool Function() cross;
+
+  @override
+  bool invoke(PreviousFocusIntent intent) => cross() || super.invoke(intent);
 }
 
 /// 窗口顶部的通话条：状态、计时、麦克风电平、静音和挂断；来电则是接听/拒接横幅。
 class CallBar extends StatelessWidget {
   const CallBar({
     super.key,
+    required this.calls,
     required this.snapshot,
     required this.path,
     required this.micLevel,
     this.audioStats = const CallAudioStats(),
+    this.showDetails = false,
+    this.onToggleDetails,
     this.now,
   });
 
+  final CallService calls;
   final CallSnapshot snapshot;
   final IcePathType? path;
 
   /// 本端麦克风电平，0.0–1.0。静音或尚无采集时为 0。
   final double micLevel;
 
-  /// 收发字节与电平，显示在状态旁供两端对照。
+  /// 收发字节、电平和播放设备，展开“详情”才显示，供两端对照。
   final CallAudioStats audioStats;
+
+  /// “详情”是否展开。
+  final bool showDetails;
+  final VoidCallback? onToggleDetails;
 
   /// 用来算通话时长；为空则取当前时间。测试可传入固定值。
   final DateTime? now;
 
-  CallService get _calls => AppServices.instance.calls;
+  /// 通话条窄于这个宽度就不显示麦克风电平，把地方让给名字和状态。
+  static const _micLevelMinWidth = 560.0;
 
   @override
   Widget build(BuildContext context) {
@@ -288,7 +519,6 @@ class CallBar extends StatelessWidget {
         active ||
         snapshot.phase == CallPhase.connecting ||
         snapshot.phase == CallPhase.outgoing;
-    final detailStyle = AppTheme.mono(color: AppTheme.text3, size: 11);
     // 左侧色带和状态文字：红＝来电，绿＝通话中，黄＝还没接通或在重连，暗＝已结束。
     final Color tone = switch (snapshot.phase) {
       CallPhase.incoming => AppTheme.alert,
@@ -297,13 +527,15 @@ class CallBar extends StatelessWidget {
       CallPhase.ended || CallPhase.idle => AppTheme.border,
     };
     final ended = snapshot.phase == CallPhase.ended;
+    final hasPath = active && path != null;
     return Material(
       color: AppTheme.panel,
       child: SafeArea(
         bottom: false,
         child: Container(
           width: double.infinity,
-          constraints: const BoxConstraints(minHeight: 56),
+          // 来电、接通、结束一样高，状态一变聊天区不会被顶一下。
+          constraints: const BoxConstraints(minHeight: 68),
           padding: const EdgeInsets.fromLTRB(13, 9, 12, 9),
           decoration: BoxDecoration(
             border: Border(
@@ -347,61 +579,63 @@ class CallBar extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(width: 10),
-                        Text(
-                          status,
-                          style: TextStyle(
-                            color: ended ? AppTheme.text2 : tone,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            fontFeatures: AppTheme.tabularFigures,
+                        Flexible(
+                          child: Text(
+                            status,
+                            overflow: TextOverflow.ellipsis,
+                            maxLines: 1,
+                            style: TextStyle(
+                              color: ended ? AppTheme.text2 : tone,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              fontFeatures: AppTheme.tabularFigures,
+                            ),
                           ),
                         ),
                       ],
                     ),
-                    if (active && path != null) ...[
-                      const SizedBox(height: 4),
+                    if (hasPath || showStats)
                       Row(
-                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(
-                            Icons.lock_outline,
-                            size: 12,
-                            color: AppTheme.text2,
-                          ),
-                          const SizedBox(width: 4),
-                          Flexible(
-                            child: Text(
-                              '端到端加密 · ${callPathLabel(path!)}',
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: AppTheme.text2,
-                                fontSize: 12,
+                          if (hasPath) ...[
+                            const Icon(
+                              Icons.lock_outline,
+                              size: 12,
+                              color: AppTheme.text2,
+                            ),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                '端到端加密 · ${callPathLabel(path!)}',
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: AppTheme.text2,
+                                  fontSize: 12,
+                                ),
                               ),
                             ),
-                          ),
+                            const SizedBox(width: 10),
+                          ],
+                          if (showStats)
+                            _DetailsToggle(
+                              expanded: showDetails,
+                              onPressed: onToggleDetails,
+                            ),
                         ],
                       ),
-                    ],
-                    if (showStats) ...[
-                      const SizedBox(height: 3),
-                      Text(
-                        audioStats.compactLabel,
-                        overflow: TextOverflow.ellipsis,
-                        style: detailStyle,
-                      ),
-                      if (audioStats.playoutDevice != null) ...[
-                        const SizedBox(height: 1),
-                        Text(
-                          '播放设备：${audioStats.playoutDevice}',
-                          overflow: TextOverflow.ellipsis,
-                          style: detailStyle,
-                        ),
-                      ],
-                    ],
+                    AnimatedSize(
+                      duration: Motion.medium,
+                      curve: Motion.curve,
+                      alignment: Alignment.topLeft,
+                      child: showStats && showDetails
+                          ? _details()
+                          : const SizedBox(width: double.infinity),
+                    ),
                   ],
                 ),
               ),
-              if (_showMicLevel(snapshot)) ...[
+              if (_showMicLevel(snapshot) &&
+                  MediaQuery.sizeOf(context).width >= _micLevelMinWidth) ...[
                 const SizedBox(width: 8),
                 MicLevelBar(level: snapshot.muted ? 0 : micLevel),
               ],
@@ -414,6 +648,30 @@ class CallBar extends StatelessWidget {
     );
   }
 
+  Widget _details() {
+    final style = AppTheme.mono(color: AppTheme.text2, size: 11);
+    final device = audioStats.playoutDevice;
+    return SizedBox(
+      width: double.infinity,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            audioStats.compactLabel,
+            overflow: TextOverflow.ellipsis,
+            style: style,
+          ),
+          if (device != null)
+            Text(
+              '播放设备：$device',
+              overflow: TextOverflow.ellipsis,
+              style: style,
+            ),
+        ],
+      ),
+    );
+  }
+
   List<Widget> _actions() {
     switch (snapshot.phase) {
       case CallPhase.incoming:
@@ -422,7 +680,7 @@ class CallBar extends StatelessWidget {
             label: '拒接',
             icon: Icons.call_end,
             style: AppTheme.dangerButton,
-            onPressed: () => unawaited(_calls.decline()),
+            onPressed: () => unawaited(calls.decline()),
           ),
           const SizedBox(width: 8),
           _BarButton(
@@ -430,7 +688,7 @@ class CallBar extends StatelessWidget {
             icon: Icons.call,
             style: AppTheme.primaryButton,
             glow: AppTheme.glow,
-            onPressed: () => unawaited(_calls.accept()),
+            onPressed: () => unawaited(calls.accept()),
           ),
         ];
       case CallPhase.outgoing:
@@ -444,7 +702,7 @@ class CallBar extends StatelessWidget {
             style: snapshot.muted
                 ? AppTheme.secondaryButton
                 : AppTheme.plainButton,
-            onPressed: () => _calls.setMuted(!snapshot.muted),
+            onPressed: () => calls.setMuted(!snapshot.muted),
           ),
           const SizedBox(width: 8),
           _BarButton(
@@ -452,7 +710,7 @@ class CallBar extends StatelessWidget {
             icon: Icons.call_end,
             style: AppTheme.dangerFilledButton,
             glow: AppTheme.alertGlow,
-            onPressed: () => unawaited(_calls.hangup()),
+            onPressed: () => unawaited(calls.hangup()),
           ),
         ];
       case CallPhase.ended:
@@ -461,12 +719,57 @@ class CallBar extends StatelessWidget {
             label: '关闭',
             icon: Icons.close,
             style: AppTheme.plainButton,
-            onPressed: _calls.dismiss,
+            onPressed: calls.dismiss,
           ),
         ];
       case CallPhase.idle:
         return const [];
     }
+  }
+}
+
+/// “详情”：展开或收起通话诊断。
+class _DetailsToggle extends StatelessWidget {
+  const _DetailsToggle({required this.expanded, required this.onPressed});
+
+  final bool expanded;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Pressable(
+      onPressed: onPressed,
+      builder: (context, states) {
+        final lit =
+            states.contains(WidgetState.hovered) ||
+            states.contains(WidgetState.focused);
+        final color = lit ? AppTheme.text : AppTheme.text2;
+        return ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '详情',
+                style: TextStyle(
+                  color: color,
+                  fontSize: 12,
+                  decoration: states.contains(WidgetState.focused)
+                      ? TextDecoration.underline
+                      : null,
+                  decorationColor: color,
+                ),
+              ),
+              Icon(
+                expanded ? Icons.expand_less : Icons.expand_more,
+                size: 16,
+                color: color,
+              ),
+            ],
+          ),
+        );
+      },
+    );
   }
 }
 
