@@ -42,4 +42,32 @@ void main() {
       if (name.endsWith('.cpp')) expect(list, contains('"$name"'));
     }
   });
+
+  test('Dart 调用的原生方法，启动程序里都有', () {
+    final runner = read('flutter_window.cpp');
+    for (final method in [
+      'flash',
+      'defaultAudioDevices',
+      'beforeTrayMenu',
+      'afterTrayMenu',
+      'setTitleBar',
+    ]) {
+      expect(runner, contains('method_name() == "$method"'));
+    }
+  });
+
+  test('快捷方式不直接用 whisper.exe 的图标，旧名字的 .ico 不删', () {
+    final script = File('packaging/windows/installer.iss').readAsStringSync();
+    final shortcuts = script
+        .split('\n')
+        .where((l) => l.startsWith('Name: ') && l.contains('MyAppExeName}"'))
+        .toList();
+    expect(shortcuts, hasLength(2));
+    expect(
+      shortcuts,
+      everyElement(contains(r'IconFilename: "{app}\{#MyIconFile}"')),
+    );
+    expect(script, contains('GetMD5OfFile(MyIconSource)'));
+    expect(script, isNot(contains('[InstallDelete]')));
+  });
 }
