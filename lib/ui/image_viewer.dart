@@ -152,6 +152,64 @@ class ViewerGeometry {
   }
 }
 
+/// 换到一张图之前要准备好的：真实大小和解码好的缩略图。有了它们，换过去的那一帧就有图。
+class _Page {
+  /// 图片的真实像素大小；还没读到或打不开时为 null。
+  Size? size;
+
+  /// 自己留一份，不怕图片缓存把它清掉。
+  ui.Image? thumb;
+  bool failed = false;
+  bool ready = false;
+  bool _disposed = false;
+
+  Future<void> load(
+    String path, {
+    required ImageProvider Function() thumbOf,
+    required void Function() onSize,
+  }) async {
+    try {
+      final read = await readImageSize(path);
+      if (_disposed) return;
+      if (read.isEmpty) throw const FormatException('图片没有大小');
+      size = read;
+      onSize();
+      final image = await _firstFrame(thumbOf());
+      _disposed ? image.dispose() : thumb = image;
+    } catch (_) {
+      // 文件没了或者不是图片
+      size = null;
+      failed = true;
+    }
+    ready = true;
+  }
+
+  static Future<ui.Image> _firstFrame(ImageProvider provider) {
+    final done = Completer<ui.Image>();
+    final stream = provider.resolve(ImageConfiguration.empty);
+    late final ImageStreamListener listener;
+    listener = ImageStreamListener(
+      (info, _) {
+        if (!done.isCompleted) done.complete(info.image.clone());
+        info.dispose();
+        stream.removeListener(listener);
+      },
+      onError: (error, stack) {
+        if (!done.isCompleted) done.completeError(error, stack);
+        stream.removeListener(listener);
+      },
+    );
+    stream.addListener(listener);
+    return done.future;
+  }
+
+  void dispose() {
+    _disposed = true;
+    thumb?.dispose();
+    thumb = null;
+  }
+}
+
 /// 正在被大图“拿走”的缩略图；那张缩略图在展开和收回期间不画自己。
 final ValueNotifier<Object?> hiddenThumb = ValueNotifier<Object?>(null);
 
@@ -237,9 +295,16 @@ class ImageViewer extends StatefulWidget {
 
 class _ImageViewerState extends State<ImageViewer>
     with SingleTickerProviderStateMixin {
+  /// 翻到了第几张；文件名、序号、复制和另存都按它。
   late int _index = widget.initial;
 
-  /// 图片的真实像素大小；还没读到时为 null。
+  /// 正画着第几张。新图还不能画时，比 [_index] 晚一步。
+  late int _shown = widget.initial;
+
+  /// 正画着的、翻到的和它左右相邻的。
+  final _pages = <int, _Page>{};
+
+  /// 正画着的图的真实像素大小；还没读到时为 null。
   Size? _natural;
   ImageProvider? _full;
   bool _failed = false;
@@ -263,14 +328,14 @@ class _ImageViewerState extends State<ImageViewer>
 
   bool _fullScreen = false;
   bool _toolbar = true;
-  bool _overToolbar = false;
+  bool _overControls = false;
   bool _closing = false;
   Timer? _hide;
 
   ViewerImage get _image => widget.images[_index];
 
   /// 这张图能不能从缩略图展开、收回到缩略图。
-  bool get _canFly => widget.origin != null && _index == widget.initial;
+  bool get _canFly => widget.origin != null && _shown == widget.initial;
 
   @override
   void initState() {
@@ -279,7 +344,7 @@ class _ImageViewerState extends State<ImageViewer>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _canFly) hiddenThumb.value = widget.token;
     });
-    _load();
+    _prepare(_index);
     _wake();
     unawaited(_restoreFullScreen());
   }
@@ -290,6 +355,9 @@ class _ImageViewerState extends State<ImageViewer>
     _hide?.cancel();
     _glide.dispose();
     unawaited(_full?.evict());
+    for (final page in _pages.values) {
+      page.dispose();
+    }
     if (_fullScreen) unawaited(widget.window.setFullScreen(false));
     super.dispose();
   }
@@ -300,52 +368,97 @@ class _ImageViewerState extends State<ImageViewer>
 
   // --- 图片 -----------------------------------------------------------------
 
-  void _load() {
-    final image = _image;
-    unawaited(_full?.evict());
-    _natural = null;
-    _full = null;
-    _failed = false;
+  /// 读第 [index] 张的宽高和缩略图；正在读或读好了就不再读。
+  _Page _prepare(int index) {
+    final known = _pages[index];
+    if (known != null) return known;
+    final page = _pages[index] = _Page();
+    final path = widget.images[index].path;
+    unawaited(() async {
+      await page.load(
+        path,
+        thumbOf: () =>
+            chatThumbProvider(path, MediaQuery.devicePixelRatioOf(context)),
+        // 刚打开的那张已经在画缩略图了，知道大小就能开始解码大图
+        onSize: () {
+          if (_shown == index) setState(() => _adopt(page));
+        },
+      );
+      if (!mounted || _pages[index] != page) return;
+      if (_shown == index) {
+        if (page.failed) setState(() => _adopt(page));
+        _prepareAround();
+      } else if (_index == index && !_closing) {
+        // 连着翻时，中间那些晚到的不算
+        setState(() => _show(index));
+      }
+    }());
+    return page;
+  }
+
+  /// 左右相邻的先准备好；离得远的放掉。
+  void _prepareAround() {
+    _pages.removeWhere((index, page) {
+      final far = index != _shown && (index - _index).abs() > 1;
+      if (far) page.dispose();
+      return far;
+    });
+    for (final index in [_index + 1, _index - 1]) {
+      if (index >= 0 && index < widget.images.length) _prepare(index);
+    }
+  }
+
+  void _adopt(_Page page) {
+    _failed = page.failed;
+    final size = _natural = page.size;
+    if (size == null) {
+      _full = null;
+      return;
+    }
+    final file = FileImage(File(widget.images[_shown].path));
+    final bounded = boundedDecodeSize(size);
+    _full = bounded == null
+        ? file
+        : ResizeImage(
+            file,
+            width: bounded.width.toInt(),
+            height: bounded.height.toInt(),
+          );
+  }
+
+  /// 画第 [index] 张，回到适应窗口。
+  void _show(int index) {
+    if (_shown != index) {
+      unawaited(_full?.evict());
+      _shown = index;
+      _adopt(_pages[index]!);
+      hiddenThumb.value = _canFly ? widget.token : null;
+    }
+    _stopGlide();
     _scale = null;
     _offset = Offset.zero;
-    _glide.stop();
-    _gliding = null;
-    unawaited(() async {
-      Size? size;
-      try {
-        size = await readImageSize(image.path);
-      } catch (_) {
-        // 文件没了或者不是图片
-      }
-      if (!mounted || image.id != _image.id) return;
-      setState(() {
-        if (size == null || size.isEmpty) {
-          _failed = true;
-          return;
-        }
-        _natural = size;
-        final file = FileImage(File(image.path));
-        final bounded = boundedDecodeSize(size);
-        _full = bounded == null
-            ? file
-            : ResizeImage(
-                file,
-                width: bounded.width.toInt(),
-                height: bounded.height.toInt(),
-              );
-      });
-    }());
+    _prepareAround();
   }
 
   void _go(int step) {
     final next = _index + step;
     if (next < 0 || next >= widget.images.length || _closing) return;
+    // 换图前后的两下点击不算双击
+    _lastTapAt = null;
     setState(() {
       _index = next;
-      _load();
+      // 还不能画就先留着原来那张
+      if (_prepare(next).ready || next == _shown) _show(next);
     });
-    hiddenThumb.value = _canFly ? widget.token : null;
   }
+
+  void _onArrow(int step) {
+    // 双击缩略图打开时，第二下可能落在箭头上，展开完之前不算
+    if (widget.animation.isCompleted) _go(step);
+  }
+
+  /// 新图还没换上来时不缩放旧的。
+  bool get _canZoom => _natural != null && _shown == _index;
 
   /// 真实大小还没读到时，按缩略图估一个，好让展开动画下一帧就开始。
   Size? get _sizeOrGuess {
@@ -401,7 +514,7 @@ class _ImageViewerState extends State<ImageViewer>
   /// 平滑地缩放到 [to]，[focal] 下面的点不动；不给就以窗口中心为准。
   void _zoomTo(double to, {Offset? focal}) {
     final g = _geometry;
-    if (g == null || _natural == null) return;
+    if (g == null || !_canZoom) return;
     final from = _scale ?? g.fit;
     final target = g.clampScale(to);
     _gliding = (
@@ -429,12 +542,15 @@ class _ImageViewerState extends State<ImageViewer>
     if (event is! PointerScrollEvent) return;
     GestureBinding.instance.pointerSignalResolver.register(event, (event) {
       final g = _geometry;
-      if (g == null || _natural == null) return;
+      if (g == null || !_canZoom) return;
       _stopGlide();
       final from = _scale ?? g.fit;
       final dy = (event as PointerScrollEvent).scrollDelta.dy;
       final to = g.clampScale(from * math.exp(-dy / 400));
-      _setView(g, to, g.zoomOffset(event.localPosition, from, _offset, to));
+      // 可能是在箭头上滚的，位置都换算成窗口里的
+      final box = context.findRenderObject()! as RenderBox;
+      final focal = box.globalToLocal(event.position);
+      _setView(g, to, g.zoomOffset(focal, from, _offset, to));
       _wake();
     });
   }
@@ -446,7 +562,7 @@ class _ImageViewerState extends State<ImageViewer>
 
   void _onScaleUpdate(ScaleUpdateDetails details) {
     final g = _geometry;
-    if (g == null || _natural == null) return;
+    if (g == null || !_canZoom) return;
     final from = _scale ?? g.fit;
     final to = g.clampScale(_gestureScale * details.scale);
     final moved = g.zoomOffset(details.localFocalPoint, from, _offset, to);
@@ -483,15 +599,15 @@ class _ImageViewerState extends State<ImageViewer>
     }
   }
 
-  // --- 工具栏 ---------------------------------------------------------------
+  // --- 工具栏和箭头 -----------------------------------------------------------
 
-  /// 有动静就显示工具栏，过一会儿再隐去。
+  /// 有动静就显示工具栏和箭头，过一会儿再隐去。
   void _wake() {
     _hide?.cancel();
     if (!_toolbar && mounted) setState(() => _toolbar = true);
     _hide = Timer(ImageViewer.idle, () {
       if (!mounted) return;
-      if (_overToolbar || widget.busyOf(_image).running) {
+      if (_overControls || widget.busyOf(_image).running) {
         _wake();
         return;
       }
@@ -634,6 +750,16 @@ class _ImageViewerState extends State<ImageViewer>
             ),
           ),
         ),
+        if (widget.images.length > 1) ...[
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Opacity(opacity: t, child: _buildArrow(-1)),
+          ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: Opacity(opacity: t, child: _buildArrow(1)),
+          ),
+        ],
         Positioned(
           left: 0,
           right: 0,
@@ -654,15 +780,19 @@ class _ImageViewerState extends State<ImageViewer>
     if (g == null) return const SizedBox.expand();
     final target = g.rect(_scale ?? g.fit, _offset);
     final rect = t < 1 ? Rect.lerp(widget.origin, target, t)! : target;
-    final thumb = Image(
-      image: chatThumbProvider(
-        _image.path,
-        MediaQuery.devicePixelRatioOf(context),
-      ),
-      fit: BoxFit.fill,
-      gaplessPlayback: true,
-      errorBuilder: (context, error, stack) => const SizedBox.shrink(),
-    );
+    final image = widget.images[_shown];
+    final ready = _pages[_shown]?.thumb;
+    final thumb = ready != null
+        ? RawImage(image: ready, fit: BoxFit.fill)
+        : Image(
+            image: chatThumbProvider(
+              image.path,
+              MediaQuery.devicePixelRatioOf(context),
+            ),
+            fit: BoxFit.fill,
+            gaplessPlayback: true,
+            errorBuilder: (context, error, stack) => const SizedBox.shrink(),
+          );
     final full = _full;
     return ClipRect(
       child: Stack(
@@ -671,11 +801,11 @@ class _ImageViewerState extends State<ImageViewer>
             rect: rect,
             child: Semantics(
               image: true,
-              label: _image.name,
+              label: image.name,
               child: full == null
                   ? thumb
                   : Image(
-                      key: ValueKey(_image.id),
+                      key: ValueKey(image.id),
                       image: full,
                       fit: BoxFit.fill,
                       filterQuality: FilterQuality.medium,
@@ -714,6 +844,77 @@ class _ImageViewerState extends State<ImageViewer>
     );
   }
 
+  /// 工具栏和箭头一起出现、隐去；鼠标停在上面时不隐去。
+  Widget _control({Key? key, required Widget child}) {
+    return IgnorePointer(
+      ignoring: !_toolbar,
+      child: AnimatedOpacity(
+        key: key,
+        opacity: _toolbar ? 1 : 0,
+        duration: Motion.medium,
+        child: MouseRegion(
+          onEnter: (_) => _overControls = true,
+          onExit: (_) => _overControls = false,
+          child: child,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildArrow(int step) {
+    final next = _index + step;
+    final enabled = next >= 0 && next < widget.images.length;
+    return _control(
+      key: ValueKey(step < 0 ? 'viewer-previous' : 'viewer-next'),
+      child: Listener(
+        // 触屏没有鼠标移动，点着点着箭头隐去了，下一下就会点到空白处
+        onPointerDown: (_) => _wake(),
+        onPointerSignal: _onScroll,
+        child: Tooltip(
+          message: step < 0 ? '上一张（←）' : '下一张（→）',
+          // 到头了也留着：它不吃掉点击的话，连点会点到空白处，把大图关掉
+          child: Pressable(
+            onPressed: enabled ? () => _onArrow(step) : null,
+            focusCorners: null,
+            builder: (context, states) => SizedBox(
+              width: 76,
+              height: 96,
+              child: Center(
+                child: AnimatedOpacity(
+                  opacity: enabled ? 1 : 0.4,
+                  duration: Motion.fast,
+                  child: FocusRing(
+                    visible: states.contains(WidgetState.focused),
+                    corners: AppTheme.pill,
+                    child: AnimatedContainer(
+                      duration: Motion.fast,
+                      curve: Motion.curve,
+                      width: 44,
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: layerTint(
+                          context,
+                          context.colors.overlay,
+                          states,
+                        ),
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        step < 0 ? Icons.chevron_left : Icons.chevron_right,
+                        size: 28,
+                        color: context.colors.text,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildToolbar() {
     final image = _image;
     final g = _geometry;
@@ -726,69 +927,57 @@ class _ImageViewerState extends State<ImageViewer>
       fontSize: 12.5,
       fontFeatures: AppTheme.tabularFigures,
     );
-    return IgnorePointer(
-      ignoring: !_toolbar,
-      child: AnimatedOpacity(
-        key: const ValueKey('viewer-toolbar'),
-        opacity: _toolbar ? 1 : 0,
-        duration: Motion.medium,
-        child: MouseRegion(
-          onEnter: (_) => _overToolbar = true,
-          onExit: (_) => _overToolbar = false,
-          child: Container(
-            height: 48,
-            padding: const EdgeInsets.only(left: 16, right: 8),
-            color: context.colors.overlay,
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    image.name,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: context.colors.text,
-                      fontSize: 13.5,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 16),
-                Text('${_index + 1} / ${widget.images.length}', style: info),
-                SizedBox(
-                  width: 56,
-                  child: Text(percent, textAlign: TextAlign.right, style: info),
-                ),
-                const SizedBox(width: 12),
-                BusyIconButton(
-                  icon: Icons.copy_outlined,
-                  tooltip: kCopyImageLabel,
-                  iconSize: 18,
-                  controller: busy,
-                  busyTag: kCopyImageLabel,
-                  system: true,
-                  onRun: () => widget.onCopy(image),
-                ),
-                BusyIconButton(
-                  icon: Icons.save_alt,
-                  tooltip: kSaveImageLabel,
-                  iconSize: 18,
-                  controller: busy,
-                  busyTag: kSaveImageLabel,
-                  system: true,
-                  onRun: () => widget.onSave(image),
-                ),
-                TermIconButton(
-                  icon: _fullScreen ? Icons.fullscreen_exit : Icons.fullscreen,
-                  tooltip: _fullScreen ? '退出全屏（F）' : '全屏（F）',
-                  onPressed: _toggleFullScreen,
-                ),
-                TermIconButton(
-                  icon: Icons.close,
-                  tooltip: '关闭（Esc）',
-                  onPressed: _close,
-                ),
-              ],
+    return _control(
+      key: const ValueKey('viewer-toolbar'),
+      child: Container(
+        height: 48,
+        padding: const EdgeInsets.only(left: 16, right: 8),
+        color: context.colors.overlay,
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                image.name,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: context.colors.text, fontSize: 13.5),
+              ),
             ),
-          ),
+            const SizedBox(width: 16),
+            Text('${_index + 1} / ${widget.images.length}', style: info),
+            SizedBox(
+              width: 56,
+              child: Text(percent, textAlign: TextAlign.right, style: info),
+            ),
+            const SizedBox(width: 12),
+            BusyIconButton(
+              icon: Icons.copy_outlined,
+              tooltip: kCopyImageLabel,
+              iconSize: 18,
+              controller: busy,
+              busyTag: kCopyImageLabel,
+              system: true,
+              onRun: () => widget.onCopy(image),
+            ),
+            BusyIconButton(
+              icon: Icons.save_alt,
+              tooltip: kSaveImageLabel,
+              iconSize: 18,
+              controller: busy,
+              busyTag: kSaveImageLabel,
+              system: true,
+              onRun: () => widget.onSave(image),
+            ),
+            TermIconButton(
+              icon: _fullScreen ? Icons.fullscreen_exit : Icons.fullscreen,
+              tooltip: _fullScreen ? '退出全屏（F）' : '全屏（F）',
+              onPressed: _toggleFullScreen,
+            ),
+            TermIconButton(
+              icon: Icons.close,
+              tooltip: '关闭（Esc）',
+              onPressed: _close,
+            ),
+          ],
         ),
       ),
     );
