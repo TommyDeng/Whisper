@@ -5,6 +5,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'relay_transport.dart';
 
@@ -83,6 +84,9 @@ class SessionClient {
   final RelayMessageHandler onMessage;
 
   /// 第 n 次连续失败后等待 `backoff[n-1]` 再连，超出列表长度后一直用最后一项。
+  ///
+  /// 退避是为了不给中继添负担，所以没连到中继的失败（[RelayUnreachable]）只退到
+  /// 第二项：网络一恢复，很快就会连上。
   final List<Duration> backoff;
   final Duration pingInterval;
   final Duration pongTimeout;
@@ -143,6 +147,16 @@ class SessionClient {
 
   int _consecutiveFailures = 0;
 
+  /// 每次尝试连接加一；编号对不上的旧尝试，结果一律作废。
+  int _attempt = 0;
+
+  /// 有一次尝试还没有结果。
+  bool _connecting = false;
+
+  /// 上一次尝试没连到中继。这时状态停在 [SessionLinkState.disconnected]，
+  /// 不随着每次重试来回变。
+  bool _offline = false;
+
   // =========================================================================
   // Public getters
   // =========================================================================
@@ -180,25 +194,52 @@ class SessionClient {
 
   /// 开始连接，并在断开后自动重连，直到 [stop]。重复调用无效果。
   void start() {
-    if (_state == SessionLinkState.connecting ||
-        _state == SessionLinkState.connected ||
-        _state == SessionLinkState.unregistered ||
-        _reconnectTimer != null) {
-      return;
-    }
+    if (_running) return;
     _stopped = false;
+    _connect();
+  }
+
+  /// 连着、正在连，或者等着重连。没 [start] 过、已经 [stop]、或者被同一身份的
+  /// 新连接顶掉（4001）之后是 false。
+  bool get _running =>
+      _connecting || _connectionActive || _reconnectTimer != null;
+
+  /// 马上重连，不等退避；已经连着的也断开重来。
+  ///
+  /// 用在电脑从睡眠醒来时：旧连接多半已经断了，而本机要等心跳超时才会发现。
+  /// 没在运行时无效果。
+  void reconnectNow() {
+    if (!_running) return;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _pingTimer?.cancel();
+    _pongTimeoutTimer?.cancel();
+    _connectionActive = false;
+    _connectionGeneration++;
+    unawaited(_subscription?.cancel());
+    _subscription = null;
+    unawaited(_connection?.close());
+    _connection = null;
+    _resetSending();
+    _setPeerOnline(false);
+    _consecutiveFailures = 0;
+    _offline = false;
     _connect();
   }
 
   /// 停止：关闭连接，取消所有定时器，不再重连。未确认的消息仍保留在 [pendingIds] 里。
   Future<void> stop() async {
     _stopped = true;
+    _attempt++;
+    _connecting = false;
+    _offline = false;
     _connectionActive = false;
 
     // Cancel all timers first so no timer can fire during shutdown.
     _pingTimer?.cancel();
     _pongTimeoutTimer?.cancel();
     _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _resetSending();
 
     // Close the connection now so closedByClient is set.
@@ -250,19 +291,31 @@ class SessionClient {
   void _connect() {
     if (_stopped) return;
 
-    // 不被中继承认时，重试期间不来回切换显示
-    if (_state != SessionLinkState.unregistered) _setState(SessionLinkState.connecting);
+    final attempt = ++_attempt;
+    _connecting = true;
+
+    // 不被中继承认、或者没有网时，重试期间不来回切换显示
+    if (_state != SessionLinkState.unregistered && !_offline) {
+      _setState(SessionLinkState.connecting);
+    }
 
     connector(_buildUri()).then((connection) {
-      if (_stopped) {
+      if (attempt != _attempt) {
         unawaited(connection.close());
         return;
       }
+      _connecting = false;
+      if (_offline) {
+        _offline = false;
+        _setState(SessionLinkState.connecting);
+      }
       _establish(connection);
     }, onError: (Object error) {
-      if (_stopped) return;
+      if (attempt != _attempt) return;
+      _connecting = false;
       _handleFailure(
         unregistered: error is RelayRejected && error.error == 'not-registered',
+        unreachable: error is RelayUnreachable,
       );
     });
   }
@@ -281,8 +334,11 @@ class SessionClient {
     );
   }
 
-  void _handleFailure({bool unregistered = false}) {
-    _consecutiveFailures++;
+  void _handleFailure({bool unregistered = false, bool unreachable = false}) {
+    _consecutiveFailures = unreachable
+        ? math.min(_consecutiveFailures + 1, 2)
+        : _consecutiveFailures + 1;
+    _offline = unreachable;
     _setState(unregistered ? SessionLinkState.unregistered : SessionLinkState.disconnected);
     _setPeerOnline(false);
     _scheduleReconnect();

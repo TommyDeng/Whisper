@@ -182,6 +182,7 @@ void main() {
     Duration reconnectTimeout = const Duration(seconds: 20),
     Duration reconnectGrace = const Duration(seconds: 20),
     Duration reconnectRetry = const Duration(seconds: 20),
+    Future<void> Function()? nextFrame,
   }) =>
       CallService(
         transport: transport,
@@ -196,6 +197,7 @@ void main() {
         reconnectTimeout: reconnectTimeout,
         reconnectGrace: reconnectGrace,
         reconnectRetry: reconnectRetry,
+        nextFrame: nextFrame,
       );
 
   Future<void> phase(CallPhase expected) =>
@@ -795,6 +797,20 @@ void main() {
       expect(medias.single.closed, isTrue);
     });
 
+    test('shutdown：刚挂断、通知还在发时也要等它发完', () async {
+      await call();
+      transport.sendGate = Completer<void>();
+      unawaited(service.hangup());
+      var done = false;
+      final shutdown = service.shutdown().then((_) => done = true);
+      await _settle();
+      expect(done, isFalse);
+
+      transport.sendGate!.complete();
+      await shutdown;
+      expect(transport.ofKind(CallSignal.kindEnd), hasLength(1));
+    });
+
     test('shutdown：信令发不出去也照样关掉连接', () async {
       await call();
       transport.sendGate = Completer<void>();
@@ -828,6 +844,109 @@ void main() {
       expect(transport.sent, hasLength(before));
     });
   });
+  group('立刻有反应', () {
+    test('接听：媒体和信令都没返回，状态已经是 connecting', () async {
+      await ring();
+      final gate = Completer<void>();
+      prepare = (media) => media.gate = gate;
+      transport.sendGate = Completer<void>();
+
+      unawaited(service.accept());
+      expect(service.snapshot.phase, CallPhase.connecting);
+
+      gate.complete();
+      transport.sendGate!.complete();
+      transport.sendGate = null;
+      await _until(() => transport.ofKind(CallSignal.kindAnswer).isNotEmpty, what: '发出 answer');
+      expect(service.snapshot.phase, CallPhase.connecting);
+    });
+
+    test('正在打开麦克风时可以挂断：媒体关掉，不发 answer', () async {
+      await ring();
+      final gate = Completer<void>();
+      prepare = (media) => media.gate = gate;
+      final accepting = service.accept();
+      await _until(() => medias.isNotEmpty, what: '打开媒体');
+
+      await service.hangup();
+      expect(service.snapshot.endReason, CallEndReason.hangup);
+      gate.complete();
+      await accepting;
+
+      expect(medias.single.closed, isTrue);
+      expect(transport.kinds, [CallSignal.kindRinging, CallSignal.kindEnd]);
+    });
+
+    test('正在打开麦克风时对方挂断：结束，不发 answer', () async {
+      await ring();
+      final gate = Completer<void>();
+      prepare = (media) => media.gate = gate;
+      final accepting = service.accept();
+      await _until(() => medias.isNotEmpty, what: '打开媒体');
+
+      transport.receive(bob, const CallSignal.end('in-1', CallSignal.reasonHangup));
+      await phase(CallPhase.ended);
+      gate.complete();
+      await accepting;
+
+      expect(service.snapshot.endReason, CallEndReason.remoteHangup);
+      expect(transport.kinds, [CallSignal.kindRinging]);
+    });
+
+    test('挂断、拒接：通知还没发出去，状态已经结束', () async {
+      await call();
+      transport.sendGate = Completer<void>();
+      final hangup = service.hangup();
+      expect(service.snapshot.phase, CallPhase.ended);
+      expect(service.snapshot.endReason, CallEndReason.hangup);
+      transport.sendGate!.complete();
+      transport.sendGate = null;
+      await hangup;
+      expect(transport.ofKind(CallSignal.kindEnd), hasLength(1));
+
+      await ring();
+      transport.sendGate = Completer<void>();
+      final decline = service.decline();
+      expect(service.snapshot.endReason, CallEndReason.declined);
+      transport.sendGate!.complete();
+      transport.sendGate = null;
+      await decline;
+      expect(transport.ofKind(CallSignal.kindEnd), hasLength(2));
+    });
+
+    test('连按三次挂断只通知一次', () async {
+      await call();
+      await Future.wait([service.hangup(), service.hangup(), service.hangup()]);
+      expect(transport.ofKind(CallSignal.kindEnd), hasLength(1));
+    });
+
+    test('先画后调：这一帧画完才打开麦克风；没画完就挂断则不打开', () async {
+      await service.dispose();
+      final frame = Completer<void>();
+      service = newService(nextFrame: () => frame.future);
+      final starting = service.start(bob);
+      expect(service.snapshot.phase, CallPhase.outgoing);
+      await _settle();
+      expect(medias, isEmpty);
+
+      await service.hangup();
+      frame.complete();
+      await starting;
+      expect(medias, isEmpty);
+    });
+
+    test('麦克风打开之前就按了静音：打开后是静音的', () async {
+      await service.dispose();
+      final frame = Completer<void>();
+      service = newService(nextFrame: () => frame.future);
+      final starting = service.start(bob);
+      service.setMuted(true);
+      frame.complete();
+      await starting;
+      expect(medias.single.muted, isTrue);
+    });
+  });
+
   test('媒体还在打开时再按一次接听：不会再建一个媒体，answer 只发一次', () async {
     await ring();
     final gate = Completer<void>();

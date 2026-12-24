@@ -9,6 +9,7 @@ import 'ui/main_app.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  AppServices.instance.errorLog.install();
   // sqflite_common_ffi 在桌面端（Linux/Windows）需要先初始化
   sqfliteFfiInit();
   databaseFactory = databaseFactoryFfi;

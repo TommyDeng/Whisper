@@ -156,14 +156,8 @@ class MessageCodec {
     );
   }
 
-  /// 加密一条消息，返回交给中继的 payload。
-  static Future<String> seal({
-    required SecretKey key,
-    required String sessionId,
-    required String senderRole,
-    required String messageId,
-    required ChatContent content,
-  }) async {
+  /// 内容过长或不合法时抛 [ArgumentError]。
+  static void validate(ChatContent content) {
     if (content.type == ChatContent.typeText &&
         utf8.encode(content.body).length > maxTextBytes) {
       throw ArgumentError('消息过长');
@@ -192,6 +186,17 @@ class MessageCodec {
         if (id.length > 64) throw ArgumentError('消息 ID 超过 64 个字符');
       }
     }
+  }
+
+  /// 加密一条消息，返回交给中继的 payload。
+  static Future<String> seal({
+    required SecretKey key,
+    required String sessionId,
+    required String senderRole,
+    required String messageId,
+    required ChatContent content,
+  }) async {
+    validate(content);
     final jsonMap = <String, Object?>{
       't': content.type,
       'body': content.body,

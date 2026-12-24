@@ -76,7 +76,7 @@ enum CallPhase {
   /// 有来电，等自己接听或拒接。
   incoming,
 
-  /// 双方已交换 offer/answer，音频连接建立中。
+  /// 已接听（自己按了接听，或对方的 answer 到了），正在打开麦克风、建立音频连接。
   connecting,
 
   /// 通话中。
@@ -161,6 +161,7 @@ class CallService {
     this.reconnectTimeout = const Duration(seconds: 30),
     this.reconnectGrace = const Duration(seconds: 2),
     this.reconnectRetry = const Duration(seconds: 8),
+    this.nextFrame,
   }) {
     _transportSubscriptions.add(transport.incoming.listen(_onIncoming));
     _transportSubscriptions.add(transport.dropped.listen(_onDropped));
@@ -186,6 +187,9 @@ class CallService {
   /// 重连期间每隔这么久再试一次 ICE 重启。
   final Duration reconnectRetry;
 
+  /// 等界面把刚发出的状态画出来。打开麦克风会占住平台线程，画完再去开。
+  final Future<void> Function()? nextFrame;
+
   final _changesController = StreamController<CallSnapshot>.broadcast();
   final _transportSubscriptions = <StreamSubscription<dynamic>>[];
   final _mediaSubscriptions = <StreamSubscription<dynamic>>[];
@@ -198,6 +202,9 @@ class CallService {
 
   /// 正在关闭的音频连接，[shutdown] 要等它们关完。
   final _closingMedia = <Future<void>>{};
+
+  /// 正在后台发给对方的结束通知，[shutdown] 要等它们发完。
+  final _sendingEnds = <Future<void>>{};
 
   Timer? _ringTimer;
   Timer? _connectTimer;
@@ -235,10 +242,6 @@ class CallService {
   /// 对方 offer / answer 是否已经应用到媒体；完成前对方的候选只能先存起来。
   bool _acceptDone = false;
 
-  /// 这通来电是否已经开始接听。接听要先打开麦克风，这期间状态还是 incoming；
-  /// 不拦住的话再按一次会建出第二个媒体，通话走第一个，界面和静音却对着第二个。
-  bool _accepting = false;
-
   bool _disposed = false;
 
   /// 当前状态。
@@ -268,9 +271,10 @@ class CallService {
     ));
 
     try {
-      final media = createMedia(contact);
-      _media = media;
-      _subscribeMedia(media, callId);
+      await nextFrame?.call();
+      if (!_isSameCall(callId) || _snapshot.phase != CallPhase.outgoing) return;
+
+      final media = _openMedia(contact, callId);
       final sdp = await media.createOffer();
 
       if (!_isSameCall(callId) || _snapshot.phase != CallPhase.outgoing) return;
@@ -302,10 +306,12 @@ class CallService {
   }
 
   /// 接听来电。不在 [CallPhase.incoming] 时无效果。
+  ///
+  /// 状态立刻变成 [CallPhase.connecting]，麦克风随后才打开：界面马上有反应，
+  /// 再按一次也不会建出第二个媒体。
   Future<void> accept() async {
     if (_disposed) return;
-    if (_snapshot.phase != CallPhase.incoming || _accepting) return;
-    _accepting = true;
+    if (_snapshot.phase != CallPhase.incoming) return;
 
     final callId = _snapshot.callId!;
     final contact = _snapshot.contact!;
@@ -313,22 +319,24 @@ class CallService {
     _ringTimer?.cancel();
     _ringTimer = null;
 
+    _emit(CallSnapshot(
+      phase: CallPhase.connecting,
+      contact: contact,
+      callId: callId,
+      isOutgoing: false,
+      muted: _snapshot.muted,
+    ));
+    _startConnectTimer(callId);
+
     try {
-      final media = createMedia(contact);
-      _media = media;
-      _subscribeMedia(media, callId);
-      if (_snapshot.muted) media.setMuted(true);
+      await nextFrame?.call();
+      if (!_isSameCall(callId) || _snapshot.phase != CallPhase.connecting) return;
 
+      final media = _openMedia(contact, callId);
       final answerSdp = await media.acceptOffer(sdp);
-      if (!_isSameCall(callId) || _snapshot.phase != CallPhase.incoming) return;
+      if (!_isSameCall(callId) || _snapshot.phase != CallPhase.connecting) return;
 
-      _emit(CallSnapshot(
-        phase: CallPhase.connecting,
-        contact: contact,
-        callId: callId,
-        isOutgoing: false,
-        muted: _snapshot.muted,
-      ));
+      // 打开麦克风的时间不算在连接时限里。
       _startConnectTimer(callId);
 
       // offer 已经应用，对方的候选从现在起可以直接加入，不用等 answer 发出去。
@@ -344,29 +352,24 @@ class CallService {
       _canSendCandidates = true;
       unawaited(_flushLocalCandidates(callId));
     } catch (_) {
-      if (_isSameCall(callId) && _snapshot.phase == CallPhase.incoming) {
-        await _trySend(contact, CallSignal.end(callId, CallSignal.reasonFailed).encode());
-        if (_isSameCall(callId) && _snapshot.phase == CallPhase.incoming) {
-          _end(CallEndReason.failed);
-        }
+      if (_isSameCall(callId) && _snapshot.phase == CallPhase.connecting) {
+        await _endAndNotify(CallEndReason.failed, CallSignal.reasonFailed);
       }
     }
   }
 
   /// 拒接来电。不在 [CallPhase.incoming] 时无效果。
+  ///
+  /// 状态立刻变成 ended；返回的 Future 在通知发给对方之后才完成。
   Future<void> decline() async {
     if (_disposed) return;
     if (_snapshot.phase != CallPhase.incoming) return;
-
-    final callId = _snapshot.callId!;
-    final contact = _snapshot.contact!;
-    await _trySend(contact, CallSignal.end(callId, CallSignal.reasonReject).encode());
-    if (_isSameCall(callId) && _snapshot.phase == CallPhase.incoming) {
-      _end(CallEndReason.declined);
-    }
+    await _endAndNotify(CallEndReason.declined, CallSignal.reasonReject);
   }
 
   /// 挂断（outgoing / connecting / active）。其它状态无效果。
+  ///
+  /// 状态立刻变成 ended；返回的 Future 在通知发给对方之后才完成。
   Future<void> hangup() async {
     if (_disposed) return;
     final phase = _snapshot.phase;
@@ -375,16 +378,7 @@ class CallService {
         phase != CallPhase.active) {
       return;
     }
-
-    final callId = _snapshot.callId!;
-    final contact = _snapshot.contact!;
-    await _trySend(contact, CallSignal.end(callId, CallSignal.reasonHangup).encode());
-    if (_isSameCall(callId) &&
-        (_snapshot.phase == CallPhase.outgoing ||
-            _snapshot.phase == CallPhase.connecting ||
-            _snapshot.phase == CallPhase.active)) {
-      _end(CallEndReason.hangup);
-    }
+    await _endAndNotify(CallEndReason.hangup, CallSignal.reasonHangup);
   }
 
   /// 静音或取消静音。没有通话时无效果。
@@ -420,7 +414,8 @@ class CallService {
     }
   }
 
-  /// 结束当前通话（如果有），并等音频连接真正关掉才返回。应用退出前必须调用：
+  /// 结束当前通话（如果有），并等音频连接真正关掉才返回；刚挂断、还在后台收尾的那通
+  /// 也一样要等。应用退出前必须调用：
   /// 带着没关的连接退出，原生层拆 WebRTC 时会回调已经释放的对象，进程崩溃
   /// （ucrtbase.dll，0xc0000409）。
   ///
@@ -429,16 +424,15 @@ class CallService {
     Duration sendTimeout = const Duration(seconds: 1),
   }) async {
     if (_disposed) return;
-    if (_hasCall) {
-      final incoming = _snapshot.phase == CallPhase.incoming;
-      await (incoming ? decline() : hangup()).timeout(
-        sendTimeout,
-        onTimeout: () {},
-      );
-      if (_hasCall) {
-        _end(incoming ? CallEndReason.declined : CallEndReason.hangup);
-      }
+    if (_snapshot.phase == CallPhase.incoming) {
+      unawaited(decline());
+    } else {
+      unawaited(hangup());
     }
+    await Future.wait(_sendingEnds.toList()).timeout(
+      sendTimeout,
+      onTimeout: () => const [],
+    );
     await Future.wait(_closingMedia.toList());
   }
 
@@ -484,7 +478,6 @@ class CallService {
     _remoteCandidates.clear();
     _canSendCandidates = false;
     _acceptDone = false;
-    _accepting = false;
   }
 
   void _closeMedia() {
@@ -498,6 +491,15 @@ class CallService {
     final closing = media.close().catchError((Object _) {});
     _closingMedia.add(closing);
     unawaited(closing.whenComplete(() => _closingMedia.remove(closing)));
+  }
+
+  /// 新建这通通话的媒体。静音可能在它建好之前就按了，这里补上。
+  CallMedia _openMedia(Contact contact, String callId) {
+    final media = createMedia(contact);
+    _media = media;
+    _subscribeMedia(media, callId);
+    if (_snapshot.muted) media.setMuted(true);
+    return media;
   }
 
   void _subscribeMedia(CallMedia media, String callId) {
@@ -535,6 +537,17 @@ class CallService {
     ));
   }
 
+  /// 自己这边结束通话：先收起来，通知对方在后台进行。
+  /// 返回的 Future 在通知发出（或发不出去）之后完成。
+  Future<void> _endAndNotify(CallEndReason reason, String signalReason) {
+    final contact = _snapshot.contact!;
+    final callId = _snapshot.callId!;
+    _end(reason);
+    final sending = _trySend(contact, CallSignal.end(callId, signalReason).encode());
+    _sendingEnds.add(sending);
+    return sending.whenComplete(() => _sendingEnds.remove(sending));
+  }
+
   void _rememberEnded(String callId) {
     if (_endedCallIds.contains(callId)) return;
     _endedCallIds.add(callId);
@@ -547,21 +560,15 @@ class CallService {
     _ringTimer?.cancel();
     _ringTimer = Timer(ringTimeout, () {
       _ringTimer = null;
-      unawaited(_onRingTimeout());
+      _onRingTimeout();
     });
   }
 
-  Future<void> _onRingTimeout() async {
+  void _onRingTimeout() {
     if (_disposed) return;
     final phase = _snapshot.phase;
     if (phase == CallPhase.outgoing) {
-      final callId = _snapshot.callId;
-      final contact = _snapshot.contact;
-      if (callId == null || contact == null) return;
-      await _trySend(contact, CallSignal.end(callId, CallSignal.reasonHangup).encode());
-      if (_isSameCall(callId) && _snapshot.phase == CallPhase.outgoing) {
-        _end(CallEndReason.timeout);
-      }
+      unawaited(_endAndNotify(CallEndReason.timeout, CallSignal.reasonHangup));
     } else if (phase == CallPhase.incoming) {
       _end(CallEndReason.missed);
     }
@@ -571,19 +578,14 @@ class CallService {
     _connectTimer?.cancel();
     _connectTimer = Timer(connectTimeout, () {
       _connectTimer = null;
-      unawaited(_onConnectTimeout(callId));
+      _fail(callId, CallPhase.connecting);
     });
   }
 
-  Future<void> _onConnectTimeout(String callId) async {
-    if (_disposed) return;
-    if (!_isSameCall(callId) || _snapshot.phase != CallPhase.connecting) return;
-    final contact = _snapshot.contact;
-    if (contact == null) return;
-    await _trySend(contact, CallSignal.end(callId, CallSignal.reasonFailed).encode());
-    if (_isSameCall(callId) && _snapshot.phase == CallPhase.connecting) {
-      _end(CallEndReason.failed);
-    }
+  /// 这通通话还停在 [phase] 时以 failed 结束，并通知对方。
+  void _fail(String callId, CallPhase phase) {
+    if (_disposed || !_isSameCall(callId) || _snapshot.phase != phase) return;
+    unawaited(_endAndNotify(CallEndReason.failed, CallSignal.reasonFailed));
   }
 
   Future<void> _trySend(Contact contact, String body) async {
@@ -703,15 +705,7 @@ class CallService {
     try {
       await media.acceptAnswer(sdp);
     } catch (_) {
-      if (_isSameCall(callId) && _snapshot.phase == CallPhase.connecting) {
-        final contact = _snapshot.contact;
-        if (contact != null) {
-          await _trySend(contact, CallSignal.end(callId, CallSignal.reasonFailed).encode());
-        }
-        if (_isSameCall(callId) && _snapshot.phase == CallPhase.connecting) {
-          _end(CallEndReason.failed);
-        }
-      }
+      _fail(callId, CallPhase.connecting);
       return;
     }
 
@@ -794,7 +788,7 @@ class CallService {
       if (phase == CallPhase.active) _beginReconnect(callId, immediate: false);
     } else if (state == CallMediaState.failed) {
       if (phase == CallPhase.connecting) {
-        unawaited(_onMediaFailed(callId));
+        _fail(callId, CallPhase.connecting);
       } else if (phase == CallPhase.active) {
         _beginReconnect(callId, immediate: true);
       }
@@ -827,9 +821,10 @@ class CallService {
   /// 路径断了。[immediate] 为 false 时先等 [reconnectGrace] 看它能不能自己恢复。
   void _beginReconnect(String callId, {required bool immediate}) {
     if (_reconnectTimer == null) {
-      _reconnectTimer = Timer(reconnectTimeout, () {
-        unawaited(_onReconnectTimeout(callId));
-      });
+      _reconnectTimer = Timer(
+        reconnectTimeout,
+        () => _fail(callId, CallPhase.active),
+      );
       _emitReconnecting(true);
     }
     if (_reconnectAttempted) return; // 已经在按 reconnectRetry 重试
@@ -866,17 +861,6 @@ class CallService {
     if (_reconnectTimer == null) return;
     _stopReconnectTimers();
     _emitReconnecting(false);
-  }
-
-  Future<void> _onReconnectTimeout(String callId) async {
-    if (_disposed || _reconnectTimer == null) return;
-    if (!_isSameCall(callId) || _snapshot.phase != CallPhase.active) return;
-    final contact = _snapshot.contact;
-    if (contact == null) return;
-    await _trySend(contact, CallSignal.end(callId, CallSignal.reasonFailed).encode());
-    if (_isSameCall(callId) && _snapshot.phase == CallPhase.active) {
-      _end(CallEndReason.failed);
-    }
   }
 
   bool _isActiveCall(String callId) =>
@@ -962,16 +946,6 @@ class CallService {
       _acceptDone = true;
       await _flushRemoteCandidates(callId);
     });
-  }
-
-  Future<void> _onMediaFailed(String callId) async {
-    final contact = _snapshot.contact;
-    if (contact == null) return;
-    await _trySend(contact, CallSignal.end(callId, CallSignal.reasonFailed).encode());
-    if (_isSameCall(callId) &&
-        (_snapshot.phase == CallPhase.connecting || _snapshot.phase == CallPhase.active)) {
-      _end(CallEndReason.failed);
-    }
   }
 
   Future<void> _sendCandidate(String callId, CallCandidate candidate) async {

@@ -5,17 +5,22 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import 'app_config.dart';
 import 'call/call_audio.dart';
 import 'call/call_service.dart';
 import 'call/call_transport.dart';
+import 'call/next_frame.dart';
 import 'call/webrtc_call_media.dart';
 import 'contact/contact.dart';
 import 'desktop/app_window.dart';
+import 'desktop/error_log.dart';
 import 'files/file_direct_link.dart';
 import 'files/file_direct_service.dart';
 import 'files/file_direct_transport.dart';
@@ -26,6 +31,7 @@ import 'files/image_store.dart';
 import 'identity/identity_store.dart';
 import 'messaging/messaging_service.dart';
 import 'pairing/pairing_manager.dart';
+import 'relay/wake_watcher.dart';
 import 'relay/ws_connector.dart';
 import 'session/rtc_config.dart';
 import 'storage/app_database.dart';
@@ -68,6 +74,13 @@ class AppServices {
     currentVersion: () async => (await PackageInfo.fromPlatform()).version,
   );
 
+  /// 没被接住的错误，写在本机的日志文件里。
+  late final ErrorLog errorLog = ErrorLog(
+    directory: () async =>
+        Directory(p.join((await getApplicationSupportDirectory()).path, 'logs')),
+    version: () async => (await PackageInfo.fromPlatform()).version,
+  );
+
   /// 当前窗口和打开的会话，供来信提示音使用。
   final uiFocus = UiFocus();
 
@@ -99,6 +112,7 @@ class AppServices {
   late final CallService calls = CallService(
     transport: MessagingCallTransport(messaging),
     createMedia: _createCallMedia,
+    nextFrame: nextFrame,
   );
 
   final _callPaths = StreamController<IcePathType?>.broadcast();
@@ -161,6 +175,9 @@ class AppServices {
     return media;
   }
 
+  /// 电脑从睡眠醒来时马上重连。
+  late final _wake = WakeWatcher(onWake: messaging.reconnectNow);
+
   Future<void>? _starting;
   Timer? _retentionTimer;
   Timer? _startRetry;
@@ -189,6 +206,7 @@ class AppServices {
     );
     calls; // 开始监听来电
     files; // 开始监听大文件直传
+    _wake.start();
     // 读不到身份就不连中继：连上了也解不开，却会把消息确认掉，中继随即删除。
     await identityManager.identity;
     await messaging.start();
@@ -244,6 +262,7 @@ class AppServices {
     await chatImages.clear();
     await AppDatabase.destroy();
     await identityManager.reset();
+    await errorLog.clear();
     _starting = null;
     await start();
   }

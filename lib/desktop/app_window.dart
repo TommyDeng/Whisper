@@ -1,15 +1,18 @@
-/// 桌面窗口：单实例由原生层处理；这里负责关到托盘、托盘菜单和焦点状态。
+/// 桌面窗口：单实例由原生层处理；这里负责关到托盘、托盘菜单、焦点状态和最小尺寸。
 library;
 
 import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../ui/ui_focus.dart';
 import 'window_attention.dart';
+import 'window_memory.dart';
 
 /// 托盘和关闭行为。测试里不要调用 [init]，避免插件通道。
 class AppWindow with WindowListener, TrayListener {
@@ -20,6 +23,15 @@ class AppWindow with WindowListener, TrayListener {
   /// 退出前的收尾（挂断通话、中断直传）。最多等 [_beforeQuitLimit]，失败也照样退出。
   final Future<void> Function()? beforeQuit;
   static const _beforeQuitLimit = Duration(seconds: 3);
+
+  /// 只有 Linux 用；Windows 由原生层记。
+  final _memory = Platform.isLinux
+      ? WindowMemory(
+          () async => File(
+            p.join((await getApplicationSupportDirectory()).path, 'window.json'),
+          ),
+        )
+      : null;
 
   var _ready = false;
   var _quitting = false;
@@ -48,6 +60,8 @@ class AppWindow with WindowListener, TrayListener {
     if (!(Platform.isLinux || Platform.isWindows)) return;
     kDesktopChannel.setMethodCallHandler(_onNativeCall);
     await windowManager.ensureInitialized();
+    await windowManager.setMinimumSize(kMinWindowSize);
+    await _memory?.restore();
     await windowManager.setPreventClose(true);
     windowManager.addListener(this);
     trayManager.addListener(this);
@@ -105,6 +119,7 @@ class AppWindow with WindowListener, TrayListener {
     try {
       await beforeQuit?.call().timeout(_beforeQuitLimit);
     } catch (_) {}
+    await _memory?.flush();
     try {
       await windowManager.setPreventClose(false);
     } catch (_) {}
@@ -182,6 +197,15 @@ class AppWindow with WindowListener, TrayListener {
     }
     focus.windowFocused = false;
   }
+
+  @override
+  void onWindowResize() => _memory?.changed();
+
+  @override
+  void onWindowMaximize() => _memory?.changed();
+
+  @override
+  void onWindowUnmaximize() => _memory?.changed();
 
   @override
   void onWindowMinimize() {

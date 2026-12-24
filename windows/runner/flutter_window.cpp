@@ -8,6 +8,7 @@
 #include <mmdeviceapi.h>
 
 #include "utils.h"
+#include "window_placement.h"
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -120,6 +121,7 @@ bool FlutterWindow::OnCreate() {
   // window is shown. It is a no-op if the first frame hasn't completed yet.
   flutter_controller_->ForceRedraw();
 
+  track_placement_ = true;
   return true;
 }
 
@@ -136,6 +138,25 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // 要放在插件前面：window_manager 会截住 WM_EXITSIZEMOVE，不往下传。
+  switch (message) {
+    case WM_ENTERSIZEMOVE:
+      in_size_move_ = true;
+      break;
+    case WM_EXITSIZEMOVE:
+      in_size_move_ = false;
+      if (track_placement_) {
+        SaveWindowPlacement(hwnd);
+      }
+      break;
+    case WM_MOVE:
+    case WM_SIZE:
+      if (track_placement_ && !in_size_move_) {
+        SaveWindowPlacement(hwnd);
+      }
+      break;
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
