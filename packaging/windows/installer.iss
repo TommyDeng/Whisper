@@ -14,7 +14,7 @@
 ; 快捷方式的图标用单独的 .ico，文件名里带图标内容的校验值，图标一换文件名就跟着变。
 ; 不要改回指向 whisper.exe，也不要改成固定的名字：Windows 按“路径＋序号”缓存图标，
 ; 更新只是覆盖文件，路径没变，桌面上就一直是旧图标。
-#define MyIconSource SourcePath + "..\..\windows\runner\resources\app_icon.ico"
+#define MyIconSource AddBackslash(SourcePath) + "..\..\windows\runner\resources\app_icon.ico"
 #define MyIconFile "whisper-icon-" + Copy(GetMD5OfFile(MyIconSource), 1, 8) + ".ico"
 
 [Setup]
