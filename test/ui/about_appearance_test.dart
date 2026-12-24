@@ -51,22 +51,22 @@ void main() {
 
   testWidgets('点了马上换，对话框不关；存不下时有提示', (tester) async {
     final appearance = await open(tester);
-    expect(checked(tester), ['跟随系统']);
+    expect(checked(tester), ['深色'], reason: '没选过就是深色');
     Color title() => tester.element(find.text('关于耳语')).colors.bg;
-    expect(title(), AppColors.light.bg);
-
-    await tester.tap(find.text('深色'));
-    await tester.pump();
-    expect(appearance.value, ThemeMode.dark);
     expect(title(), AppColors.dark.bg);
-    expect(checked(tester), ['深色']);
-    await tester.pump();
-    expect(find.text('没能保存，重启后会变回原来的外观'), findsWidgets);
 
     await tester.tap(find.text('浅色'));
     await tester.pump();
     expect(appearance.value, ThemeMode.light);
     expect(title(), AppColors.light.bg);
+    expect(checked(tester), ['浅色']);
+    await tester.pump();
+    expect(find.text('没能保存，重启后会变回原来的外观'), findsWidgets);
+
+    await tester.tap(find.text('深色'));
+    await tester.pump();
+    expect(appearance.value, ThemeMode.dark);
+    expect(title(), AppColors.dark.bg);
     expect(find.byType(TermDialog), findsOneWidget);
     await tester.pumpAndSettle();
   });
@@ -105,11 +105,11 @@ void main() {
     }
 
     for (final (key, mode) in [
-      (LogicalKeyboardKey.arrowLeft, ThemeMode.system),
-      (LogicalKeyboardKey.arrowRight, ThemeMode.light),
-      (LogicalKeyboardKey.arrowRight, ThemeMode.dark),
       (LogicalKeyboardKey.arrowRight, ThemeMode.dark),
       (LogicalKeyboardKey.arrowLeft, ThemeMode.light),
+      (LogicalKeyboardKey.arrowLeft, ThemeMode.system),
+      (LogicalKeyboardKey.arrowLeft, ThemeMode.system),
+      (LogicalKeyboardKey.arrowRight, ThemeMode.light),
     ]) {
       await tester.sendKeyEvent(key);
       await tester.pump();

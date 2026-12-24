@@ -15,20 +15,22 @@ import 'package:window_manager/window_manager.dart';
 import 'window_attention.dart' show kDesktopChannel;
 
 class Appearance extends ValueNotifier<ThemeMode> {
-  Appearance({required this._file, required this._titleBar})
-    : super(ThemeMode.system);
+  Appearance({required this._file, required this._titleBar}) : super(fallback);
+
+  /// 没选过，或者读不到时用的。
+  static const fallback = ThemeMode.dark;
 
   final Future<File> Function() _file;
   final Future<void> Function(ThemeMode mode) _titleBar;
   Future<void> _saving = Future.value();
 
-  /// 读上次的选择，把标题栏也设好。要在第一帧之前调用；读不到或内容不对就跟随系统。
+  /// 读上次的选择，把标题栏也设好。要在第一帧之前调用；没选过、读不到或内容不对就用 [fallback]。
   Future<void> load() async {
     try {
       final name = (await (await _file()).readAsString()).trim();
-      value = ThemeMode.values.asNameMap()[name] ?? ThemeMode.system;
+      value = ThemeMode.values.asNameMap()[name] ?? fallback;
     } catch (_) {}
-    // 没选过就不碰标题栏，它本来就看系统
+    // 跟随系统时不碰标题栏，它本来就看系统
     if (value != ThemeMode.system) await _applyTitleBar(value);
   }
 

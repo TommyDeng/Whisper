@@ -41,23 +41,34 @@ void main() {
     }
   });
 
-  test('没有文件、内容不对、读不了，都跟随系统', () async {
+  test('没有文件、内容不对、读不了，都是深色，标题栏也设成深色', () async {
     Future<ThemeMode> read() async {
+      titleBar.clear();
       final appearance = create();
+      expect(appearance.value, ThemeMode.dark, reason: '还没读完也是深色');
       await appearance.load();
+      expect(titleBar, [ThemeMode.dark]);
       return appearance.value;
     }
 
-    expect(await read(), ThemeMode.system);
+    expect(await read(), ThemeMode.dark);
     for (final bad in ['', 'blue', 'Dark dark']) {
       file.writeAsStringSync(bad);
-      expect(await read(), ThemeMode.system, reason: bad);
+      expect(await read(), ThemeMode.dark, reason: bad);
     }
     file.writeAsBytesSync([0xff, 0xfe, 0x00]);
-    expect(await read(), ThemeMode.system);
+    expect(await read(), ThemeMode.dark);
     file.deleteSync();
     Directory(file.path).createSync();
-    expect(await read(), ThemeMode.system);
+    expect(await read(), ThemeMode.dark);
+  });
+
+  test('文件里写着跟随系统：还是跟随系统，不碰标题栏', () async {
+    file.writeAsStringSync('system');
+    final appearance = create();
+    await appearance.load();
+    expect(appearance.value, ThemeMode.system);
+    expect(titleBar, isEmpty);
   });
 
   test('连着换几次，留下的是最后一次', () async {
@@ -77,8 +88,9 @@ void main() {
       titleBar: (_) async => throw MissingPluginException(),
     );
     await appearance.load();
-    expect(await appearance.choose(ThemeMode.dark), isFalse);
     expect(appearance.value, ThemeMode.dark);
+    expect(await appearance.choose(ThemeMode.light), isFalse);
+    expect(appearance.value, ThemeMode.light);
   });
 
   testWidgets('Windows 的标题栏交给原生层', (tester) async {
