@@ -20,6 +20,7 @@ import 'call/next_frame.dart';
 import 'call/webrtc_call_media.dart';
 import 'contact/contact.dart';
 import 'desktop/app_window.dart';
+import 'desktop/appearance.dart';
 import 'desktop/error_log.dart';
 import 'files/file_direct_link.dart';
 import 'files/file_direct_service.dart';
@@ -80,6 +81,14 @@ class AppServices {
     directory: () async =>
         Directory(p.join((await getApplicationSupportDirectory()).path, 'logs')),
     version: () async => (await PackageInfo.fromPlatform()).version,
+  );
+
+  /// 外观：跟随系统、浅色或深色。
+  late final Appearance appearance = Appearance(
+    file: () async => File(
+      p.join((await getApplicationSupportDirectory()).path, 'appearance'),
+    ),
+    titleBar: Platform.isWindows ? setWindowsTitleBar : LinuxTitleBar().apply,
   );
 
   /// 当前窗口和打开的会话，供来信提示音使用。

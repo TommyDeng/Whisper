@@ -184,8 +184,8 @@ class Pressable extends StatefulWidget {
   /// 按下时缩到多大。
   final double scale;
 
-  /// 焦点框的圆角，和外观一致。
-  final BorderRadius focusCorners;
+  /// 焦点框的圆角，和外观一致。能点的范围比看得见的大时传 null，由 [builder] 自己画。
+  final BorderRadius? focusCorners;
 
   /// 按状态画外观；状态里可能有 hovered、pressed、focused、disabled。
   final Widget Function(BuildContext context, Set<WidgetState> states) builder;
@@ -288,8 +288,10 @@ class _PressableState extends State<Pressable> {
             duration: Motion.fast,
             curve: Motion.curve,
             child: FocusRing(
-              visible: states.contains(WidgetState.focused),
-              corners: widget.focusCorners,
+              visible:
+                  widget.focusCorners != null &&
+                  states.contains(WidgetState.focused),
+              corners: widget.focusCorners ?? AppTheme.corners,
               child: widget.builder(context, states),
             ),
           ),

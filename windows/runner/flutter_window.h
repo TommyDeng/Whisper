@@ -37,7 +37,10 @@ class FlutterWindow : public Win32Window {
   // 正在用鼠标拖动或缩放：松手时记一次就够了。
   bool in_size_move_ = false;
 
-  // 任务栏闪烁通道（whisper/desktop）。
+  // 弹托盘菜单前设为前台的小窗口，不显示、不进任务栏。用到时才建。
+  HWND menu_anchor_ = nullptr;
+
+  // 和 Dart 通信的通道（whisper/desktop）：任务栏闪烁、托盘菜单、标题栏、声卡。
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       desktop_channel_;
 };

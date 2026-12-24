@@ -13,6 +13,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:whisper/call/call_audio.dart';
 import 'package:whisper/call/call_service.dart';
 import 'package:whisper/contact/contact_model.dart';
+import 'package:whisper/desktop/appearance.dart';
 import 'package:whisper/desktop/autostart.dart';
 import 'package:whisper/files/file_cipher.dart';
 import 'package:whisper/files/file_offer.dart';
@@ -505,6 +506,10 @@ void main() {
     '关于': over(
       (context) => showAboutWhisperDialog(
         context,
+        appearance: Appearance(
+          file: () async => throw StateError('不存'),
+          titleBar: (_) async {},
+        ),
         autostart: _Autostart(),
         updater: _Updater(),
         openLogFolder: () async {},
@@ -806,20 +811,33 @@ void main() {
     await finish(tester);
   });
 
-  testWidgets('应用跟着系统切换深浅，直接换不渐变', (tester) async {
-    late MaterialApp app;
-    await tester.pumpWidget(
-      Builder(
-        builder: (context) {
-          app = const WhisperApp().build(context) as MaterialApp;
-          return const SizedBox();
-        },
-      ),
-    );
-    expect(app.theme, same(AppTheme.light));
-    expect(app.darkTheme, same(AppTheme.dark));
-    expect(app.themeMode, ThemeMode.system);
-    expect(app.themeAnimationStyle, AnimationStyle.noAnimation);
+  testWidgets('选了浅色或深色就不跟系统，跟随系统才跟；直接换不渐变', (tester) async {
+    final appearance = ValueNotifier(ThemeMode.system);
+    addTearDown(appearance.dispose);
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+    await tester.pumpWidget(WhisperApp(appearance: appearance));
+    final home = _homeContext(tester);
+    AppColors shown() => Theme.of(home).extension<AppColors>()!;
+
+    for (final (mode, onLight, onDark) in [
+      (ThemeMode.system, AppColors.light, AppColors.dark),
+      (ThemeMode.dark, AppColors.dark, AppColors.dark),
+      (ThemeMode.light, AppColors.light, AppColors.light),
+      (ThemeMode.system, AppColors.light, AppColors.dark),
+    ]) {
+      appearance.value = mode;
+      for (final (system, colors) in [
+        (Brightness.light, onLight),
+        (Brightness.dark, onDark),
+        (Brightness.light, onLight),
+      ]) {
+        tester.platformDispatcher.platformBrightnessTestValue = system;
+        await tester.pump();
+        expect(shown(), same(colors), reason: '$mode，系统 $system');
+      }
+      // 换外观不重建页面，里面的内容才留得住
+      expect(_homeContext(tester), same(home));
+    }
     await finish(tester);
   });
 }

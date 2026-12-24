@@ -266,17 +266,36 @@ void Win32Window::OnDestroy() {
   // No-op; provided for subclasses.
 }
 
-void Win32Window::UpdateTheme(HWND const window) {
-  DWORD light_mode;
-  DWORD light_mode_size = sizeof(light_mode);
-  LSTATUS result = RegGetValue(HKEY_CURRENT_USER, kGetPreferredBrightnessRegKey,
-                               kGetPreferredBrightnessRegValue,
-                               RRF_RT_REG_DWORD, nullptr, &light_mode,
-                               &light_mode_size);
-
-  if (result == ERROR_SUCCESS) {
-    BOOL enable_dark_mode = light_mode == 0;
-    DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
-                          &enable_dark_mode, sizeof(enable_dark_mode));
+void Win32Window::SetTitleBarMode(TitleBarMode mode) {
+  title_bar_mode_ = mode;
+  HWND const window = window_handle_;
+  if (window == nullptr) {
+    return;
   }
+  UpdateTheme(window);
+  if (!IsWindowVisible(window)) {
+    return;
+  }
+  // Windows 10 改了属性不会马上重画标题栏，要等窗口下次得到或失去焦点。这里让它按
+  // 相反的状态画一次再画回来。直接交给 DefWindowProc，不发消息：window_manager
+  // 靠 WM_NCACTIVATE 判断焦点，收到会误报。
+  const BOOL active = GetForegroundWindow() == window;
+  DefWindowProc(window, WM_NCACTIVATE, !active, 0);
+  DefWindowProc(window, WM_NCACTIVATE, active, 0);
+}
+
+void Win32Window::UpdateTheme(HWND const window) {
+  BOOL enable_dark_mode = title_bar_mode_ == TitleBarMode::kDark;
+  if (title_bar_mode_ == TitleBarMode::kSystem) {
+    DWORD light_mode;
+    DWORD light_mode_size = sizeof(light_mode);
+    LSTATUS result = RegGetValue(HKEY_CURRENT_USER,
+                                 kGetPreferredBrightnessRegKey,
+                                 kGetPreferredBrightnessRegValue,
+                                 RRF_RT_REG_DWORD, nullptr, &light_mode,
+                                 &light_mode_size);
+    enable_dark_mode = result == ERROR_SUCCESS && light_mode == 0;
+  }
+  DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE,
+                        &enable_dark_mode, sizeof(enable_dark_mode));
 }

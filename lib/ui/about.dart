@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../desktop/appearance.dart';
 import '../desktop/autostart.dart';
 import '../update/app_update.dart';
 import 'app_theme.dart';
@@ -27,11 +28,12 @@ String formatAppVersion(String version, String build) {
   return '$v（$b）';
 }
 
-/// 弹出关于对话框。[autostart] 为 null 时不显示开机启动开关；
+/// 弹出关于对话框。[appearance] 为 null 时不显示外观；[autostart] 为 null 时不显示开机启动开关；
 /// [updater] 为 null 时不检查新版本；[openLogFolder] 为 null 时不显示打开日志文件夹。
 /// 更新装好后调用 [onQuitForUpdate] 退出应用。
 Future<void> showAboutWhisperDialog(
   BuildContext context, {
+  Appearance? appearance,
   Autostart? autostart,
   AppUpdater? updater,
   Future<void> Function()? onQuitForUpdate,
@@ -40,6 +42,7 @@ Future<void> showAboutWhisperDialog(
   return showTermDialog<void>(
     context: context,
     builder: (context) => _AboutDialog(
+      appearance: appearance,
       autostart: autostart,
       updater: updater,
       onQuitForUpdate: onQuitForUpdate ?? () async {},
@@ -50,12 +53,14 @@ Future<void> showAboutWhisperDialog(
 
 class _AboutDialog extends StatefulWidget {
   const _AboutDialog({
+    required this.appearance,
     required this.autostart,
     required this.updater,
     required this.onQuitForUpdate,
     required this.openLogFolder,
   });
 
+  final Appearance? appearance;
   final Autostart? autostart;
   final AppUpdater? updater;
   final Future<void> Function() onQuitForUpdate;
@@ -115,6 +120,7 @@ class _AboutDialogState extends State<_AboutDialog> {
   Widget build(BuildContext context) {
     final updater = widget.updater;
     final version = _version;
+    final appearance = widget.appearance;
     final autostart = widget.autostart;
     return TermDialog(
       title: '关于耳语',
@@ -140,9 +146,15 @@ class _AboutDialogState extends State<_AboutDialog> {
                     currentVersion: version,
                     onQuit: widget.onQuitForUpdate,
                   ),
-          if (autostart != null || widget.openLogFolder != null) ...[
+          if (appearance != null ||
+              autostart != null ||
+              widget.openLogFolder != null) ...[
             const SizedBox(height: 16),
             const Divider(),
+          ],
+          if (appearance != null) ...[
+            const SizedBox(height: 8),
+            AppearancePicker(appearance: appearance),
           ],
           if (autostart != null) ...[
             const SizedBox(height: 8),
@@ -419,6 +431,135 @@ class _UpdateSectionState extends State<UpdateSection> {
         );
     }
     return Padding(padding: const EdgeInsets.only(top: 4), child: child);
+  }
+}
+
+/// 「外观」：跟随系统、浅色、深色三选一，点了马上换。
+///
+/// 整行只占一个 Tab 位，← → 换选项。
+class AppearancePicker extends StatefulWidget {
+  const AppearancePicker({super.key, required this.appearance});
+
+  final Appearance appearance;
+
+  @override
+  State<AppearancePicker> createState() => _AppearancePickerState();
+}
+
+class _AppearancePickerState extends State<AppearancePicker> {
+  static const _options = [
+    (ThemeMode.system, '跟随系统'),
+    (ThemeMode.light, '浅色'),
+    (ThemeMode.dark, '深色'),
+  ];
+
+  final _focusNode = FocusNode();
+  var _focused = false;
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  Future<void> _choose(ThemeMode mode) async {
+    if (mode == widget.appearance.value) return;
+    final saved = await widget.appearance.choose(mode);
+    if (!saved && mounted) {
+      showToast(context, '没能保存，重启后会变回原来的外观', error: true);
+    }
+  }
+
+  void _move(int step) {
+    final now = _options.indexWhere((o) => o.$1 == widget.appearance.value);
+    final next = (now + step).clamp(0, _options.length - 1);
+    unawaited(_choose(_options[next].$1));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            '外观',
+            style: TextStyle(color: context.colors.text, fontSize: 14),
+          ),
+        ),
+        CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.arrowLeft): () =>
+                _move(-1),
+            const SingleActivator(LogicalKeyboardKey.arrowRight): () =>
+                _move(1),
+          },
+          child: FocusableActionDetector(
+            focusNode: _focusNode,
+            onShowFocusHighlight: (value) => setState(() => _focused = value),
+            child: FocusRing(
+              visible: _focused,
+              corners: AppTheme.corners,
+              child: ValueListenableBuilder(
+                valueListenable: widget.appearance,
+                builder: (context, selected, _) => Container(
+                  padding: const EdgeInsets.all(2),
+                  decoration: BoxDecoration(
+                    color: context.colors.border,
+                    borderRadius: AppTheme.corners,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final (mode, label) in _options)
+                        _segment(context, mode, label, mode == selected),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _segment(
+    BuildContext context,
+    ThemeMode mode,
+    String label,
+    bool selected,
+  ) {
+    return Semantics(
+      inMutuallyExclusiveGroup: true,
+      checked: selected,
+      child: ExcludeFocus(
+        child: Pressable(
+          onPressed: () {
+            _focusNode.requestFocus();
+            unawaited(_choose(mode));
+          },
+          scale: Motion.widePressedScale,
+          builder: (context, states) => Container(
+            constraints: const BoxConstraints(minHeight: 28),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: selected
+                  ? context.colors.accent
+                  : layerTint(context, Colors.transparent, states),
+              borderRadius: const BorderRadius.all(Radius.circular(8)),
+            ),
+            child: Text(
+              label,
+              style: TextStyle(
+                color: selected ? context.colors.onAccent : context.colors.text,
+                fontSize: 13,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

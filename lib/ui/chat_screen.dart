@@ -26,6 +26,7 @@ import 'chat_composer.dart';
 import 'chat_draft.dart';
 import 'chat_images.dart';
 import 'chat_text.dart';
+import 'chat_time.dart';
 import 'clipboard_image.dart';
 import 'file_drop.dart';
 import 'file_transfer_ui.dart';
@@ -33,7 +34,7 @@ import 'image_viewer.dart';
 import 'safety_code_dialog.dart';
 
 /// 聊天气泡
-class ChatBubble extends StatelessWidget {
+class ChatBubble extends StatefulWidget {
   final String? text;
   final Widget? child;
   final bool isSent;
@@ -47,6 +48,9 @@ class ChatBubble extends StatelessWidget {
   /// 图片和视频自己就是一张卡片，外面不再套气泡。
   final bool bare;
 
+  /// 发送时间（本机时区）。鼠标移到这一行时，写在气泡旁边空的一侧。
+  final DateTime time;
+
   const ChatBubble({
     super.key,
     this.text,
@@ -55,10 +59,54 @@ class ChatBubble extends StatelessWidget {
     this.status,
     this.burn = false,
     this.bare = false,
+    required this.time,
   });
 
   @override
+  State<ChatBubble> createState() => _ChatBubbleState();
+}
+
+class _ChatBubbleState extends State<ChatBubble> {
+  /// 鼠标在这一行上。只有时间那几个字听它，气泡不跟着重建。
+  final _hovered = ValueNotifier(false);
+
+  @override
+  void dispose() {
+    _hovered.dispose();
+    super.dispose();
+  }
+
+  /// 准确时间。一直占着位置，只改透明度，气泡才不会挪动。
+  Widget _buildTime(BuildContext context, String clock) {
+    final text = Text(
+      clock,
+      maxLines: 1,
+      softWrap: false,
+      style: TextStyle(
+        color: context.colors.text2,
+        fontSize: 11.5,
+        height: 14 / 11.5, // 和状态图标一样高
+        fontFeatures: AppTheme.tabularFigures,
+      ),
+    );
+    return ValueListenableBuilder(
+      valueListenable: _hovered,
+      builder: (context, hovered, child) => AnimatedOpacity(
+        opacity: hovered ? 1 : 0,
+        duration: MediaQuery.disableAnimationsOf(context)
+            ? Duration.zero
+            : Motion.fast,
+        curve: Motion.curve,
+        child: child,
+      ),
+      child: text,
+    );
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final ChatBubble(:text, :child, :isSent, :status, :burn, :bare) = widget;
+    final clock = formatClock(widget.time);
     final (icon, tooltip, color) = switch (status) {
       OutgoingStatus.sending => (Icons.schedule, '发送中', context.colors.text3),
       OutgoingStatus.sent => (Icons.done, '已发送', context.colors.text3),
@@ -78,61 +126,79 @@ class ChatBubble extends StatelessWidget {
         color: context.colors.alertText,
       ),
     );
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.end,
-      mainAxisAlignment: isSent
-          ? MainAxisAlignment.end
-          : MainAxisAlignment.start,
-      children: [
-        // 自己发的：阅后即焚标记和发送状态在气泡左边，贴着气泡。
-        if (isSent && burn) ...[burnMark, const SizedBox(width: 4)],
-        if (isSent && status != null) ...[
-          Tooltip(
-            message: tooltip,
-            child: Icon(icon, size: 14, color: color),
-          ),
-          const SizedBox(width: 6),
-        ],
-        Flexible(
-          child: Container(
-            constraints: BoxConstraints(
-              // 宽窗口里气泡不跟着无限变宽，一行太长不好读。
-              maxWidth: math.min(MediaQuery.of(context).size.width * 0.7, 560),
-            ),
-            padding: bare
-                ? null
-                : const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: bare
-                ? null
-                : BoxDecoration(
-                    color: isSent
-                        ? context.colors.sentBg
-                        : context.colors.raised,
-                    borderRadius: AppTheme.bubbleCorners(isSent: isSent),
+    // 读屏从整条消息上读到时间；看得见的那份不再读一遍。
+    final time = ExcludeSemantics(child: _buildTime(context, clock));
+    return Semantics(
+      container: true,
+      label: clock,
+      child: MouseRegion(
+        opaque: false,
+        onEnter: (_) => _hovered.value = true,
+        onExit: (_) => _hovered.value = false,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          mainAxisAlignment: isSent
+              ? MainAxisAlignment.end
+              : MainAxisAlignment.start,
+          children: [
+            // 自己发的：时间、阅后即焚标记和发送状态在气泡左边，贴着气泡。
+            if (isSent) ...[time, const SizedBox(width: 6)],
+            if (isSent && burn) ...[burnMark, const SizedBox(width: 4)],
+            if (isSent && status != null) ...[
+              Tooltip(
+                message: tooltip,
+                child: Icon(icon, size: 14, color: color),
+              ),
+              const SizedBox(width: 6),
+            ],
+            Flexible(
+              child: Container(
+                constraints: BoxConstraints(
+                  // 宽窗口里气泡不跟着无限变宽，一行太长不好读。
+                  maxWidth: math.min(
+                    MediaQuery.of(context).size.width * 0.7,
+                    560,
                   ),
-            child:
-                child ??
-                MessageText(
-                  text ?? '',
-                  style: TextStyle(
-                    color: isSent
-                        ? context.colors.sentText
-                        : context.colors.text,
-                    fontSize: 14.5,
-                    height: 1.45,
-                    fontWeight: FontWeight.w400,
-                  ),
-                  linkColor: isSent
-                      ? context.colors.sentText
-                      : context.colors.link,
-                  selectionColor: isSent ? context.colors.sentSelection : null,
-                  onLinkOpenFailed: () =>
-                      showToast(context, '无法打开这个链接', error: true),
                 ),
-          ),
+                padding: bare
+                    ? null
+                    : const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: bare
+                    ? null
+                    : BoxDecoration(
+                        color: isSent
+                            ? context.colors.sentBg
+                            : context.colors.raised,
+                        borderRadius: AppTheme.bubbleCorners(isSent: isSent),
+                      ),
+                child:
+                    child ??
+                    MessageText(
+                      text ?? '',
+                      style: TextStyle(
+                        color: isSent
+                            ? context.colors.sentText
+                            : context.colors.text,
+                        fontSize: 14.5,
+                        height: 1.45,
+                        fontWeight: FontWeight.w400,
+                      ),
+                      linkColor: isSent
+                          ? context.colors.sentText
+                          : context.colors.link,
+                      selectionColor: isSent
+                          ? context.colors.sentSelection
+                          : null,
+                      onLinkOpenFailed: () =>
+                          showToast(context, '无法打开这个链接', error: true),
+                    ),
+              ),
+            ),
+            if (!isSent && burn) ...[const SizedBox(width: 6), burnMark],
+            if (!isSent) ...[const SizedBox(width: 6), time],
+          ],
         ),
-        if (!isSent && burn) ...[const SizedBox(width: 6), burnMark],
-      ],
+      ),
     );
   }
 }
@@ -222,6 +288,9 @@ class ChatScreen extends StatefulWidget {
   final Future<void> Function(String path)? openFile;
   final Future<bool> Function(String path)? copyImage;
 
+  /// 现在的时间；测试时替换。
+  final DateTime Function() now;
+
   /// 查本地文件在不在；测试时替换。
   final Future<bool> Function(String path)? fileExists;
   final ChatDrafts? drafts;
@@ -248,6 +317,7 @@ class ChatScreen extends StatefulWidget {
     this.openFile,
     this.copyImage,
     this.fileExists,
+    this.now = DateTime.now,
     this.drafts,
     this.pasteSource = const PasteSource(),
     this.viewerWindow = const ViewerWindow(),
@@ -309,6 +379,12 @@ class _ChatScreenState extends State<ChatScreen> {
   bool _reloading = false;
   bool _reloadAgain = false;
 
+  /// 等零点，过了就把时间行里的“今天”“昨天”重写一遍。
+  Timer? _dayTimer;
+
+  /// 时间行上次是按哪个时间写的。
+  late DateTime _writtenAt = widget.now();
+
   String get _sessionId => widget.contact.sessionId;
 
   SecurityStatus get _security =>
@@ -330,6 +406,7 @@ class _ChatScreenState extends State<ChatScreen> {
       unawaited(_askQueued());
     });
     _scrollController.addListener(_onScroll);
+    _watchDay();
     unawaited(_loadMessages());
     unawaited(_loadLocalPaths());
     AppServices.instance.uiFocus
@@ -360,6 +437,18 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
+  /// 零点时更新时间行。睡眠期间定时器不走，所以最多隔一分钟就看一次；
+  /// 日期没变就什么都不画。
+  void _watchDay() {
+    final now = widget.now();
+    if (calendarDaysBetween(_writtenAt, now) != 0) {
+      setState(() => _writtenAt = now);
+    }
+    final midnight = untilMidnight(now);
+    const minute = Duration(minutes: 1);
+    _dayTimer = Timer(midnight < minute ? midnight : minute, _watchDay);
+  }
+
   void _onScroll() {
     final show =
         _scrollController.hasClients &&
@@ -385,6 +474,7 @@ class _ChatScreenState extends State<ChatScreen> {
     AppServices.instance.uiFocus
       ..removeListener(_onFocusChanged)
       ..leaveSession(_sessionId);
+    _dayTimer?.cancel();
     unawaited(_messageSub?.cancel());
     unawaited(_fileSub?.cancel());
     // 离开聊天时，读过的阅后即焚消息从本机删除
@@ -1116,6 +1206,7 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       );
     }
+    final now = _writtenAt = widget.now();
     return Stack(
       children: [
         ListView.builder(
@@ -1133,17 +1224,30 @@ class _ChatScreenState extends State<ChatScreen> {
             final position = _messages.length - 1 - index;
             final message = _messages[position];
             final previous = position == 0 ? null : _messages[position - 1];
+            final time = _timeOf(message);
+            final timeLine = needsTimeLine(
+              previous == null ? null : _timeOf(previous),
+              time,
+            );
             return Padding(
               key: ValueKey(message.id),
-              // 同一个人连着发的挨近一点
               padding: EdgeInsets.only(
                 top: previous == null
                     ? 0
+                    : timeLine
+                    ? 16
+                    // 同一个人连着发的挨近一点
                     : previous.isSent == message.isSent
                     ? 4
                     : 12,
               ),
-              child: _buildMessage(message),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (timeLine) _buildTimeLine(formatTimeLine(time, now)),
+                  _buildMessage(message),
+                ],
+              ),
             );
           },
         ),
@@ -1172,11 +1276,31 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
+  /// 消息的发送时间，本机时区。
+  static DateTime _timeOf(ChatMessage message) =>
+      DateTime.fromMillisecondsSinceEpoch(message.timestamp);
+
+  Widget _buildTimeLine(String text) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Text(
+        text,
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          color: context.colors.text2,
+          fontSize: 12,
+          fontFeatures: AppTheme.tabularFigures,
+        ),
+      ),
+    );
+  }
+
   Widget _buildMessage(ChatMessage message) {
     final call = message.call;
     if (call != null) {
       return ChatBubble(
         isSent: call.outgoing,
+        time: _timeOf(message),
         child: CallMessageBody(record: call, isSent: call.outgoing),
       );
     }
@@ -1186,6 +1310,7 @@ class _ChatScreenState extends State<ChatScreen> {
       isSent: message.isSent,
       status: message.status,
       burn: message.burn,
+      time: _timeOf(message),
     );
   }
 
@@ -1205,6 +1330,7 @@ class _ChatScreenState extends State<ChatScreen> {
           isSent: message.isSent,
           status: message.status,
           burn: message.burn,
+          time: _timeOf(message),
           bare:
               path != null &&
               !missing &&
