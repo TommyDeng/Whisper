@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <string>
+#include <variant>
 
 #include <windows.h>
 
@@ -97,6 +98,36 @@ bool FlutterWindow::OnCreate() {
           devices[flutter::EncodableValue("input")] =
               flutter::EncodableValue(DefaultAudioEndpointId(eCapture));
           result->Success(flutter::EncodableValue(devices));
+        } else if (call.method_name() == "beforeTrayMenu") {
+          // 弹菜单的线程不在前台，Windows 就不会在点别处时收起菜单。主窗口不能拿来
+          // 用：它会被顶到最前面。上一个菜单还开着就先收起，没有时 EndMenu 什么都不做。
+          ::EndMenu();
+          if (!::IsWindow(menu_anchor_)) {
+            menu_anchor_ = ::CreateWindowExW(
+                WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 0, 0,
+                nullptr, nullptr, ::GetModuleHandleW(nullptr), nullptr);
+          }
+          if (menu_anchor_ != nullptr) {
+            ::SetForegroundWindow(menu_anchor_);
+          }
+          result->Success();
+        } else if (call.method_name() == "afterTrayMenu") {
+          // 微软文档对 TrackPopupMenu 的要求：菜单返回后补一条空消息，
+          // 不然下一次弹出的菜单可能一闪就没。
+          if (::IsWindow(menu_anchor_)) {
+            ::PostMessageW(menu_anchor_, WM_NULL, 0, 0);
+          }
+          result->Success();
+        } else if (call.method_name() == "setTitleBar") {
+          const auto* mode = std::get_if<std::string>(call.arguments());
+          if (mode != nullptr && *mode == "dark") {
+            SetTitleBarMode(TitleBarMode::kDark);
+          } else if (mode != nullptr && *mode == "light") {
+            SetTitleBarMode(TitleBarMode::kLight);
+          } else {
+            SetTitleBarMode(TitleBarMode::kSystem);
+          }
+          result->Success();
         } else {
           result->NotImplemented();
         }

@@ -11,6 +11,7 @@ import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../ui/ui_focus.dart';
+import 'tray_menu.dart';
 import 'window_attention.dart';
 import 'window_memory.dart';
 
@@ -53,6 +54,9 @@ class AppWindow with WindowListener, TrayListener {
     alertIcon: _alertIcon,
     blankIcon: _blankIcon,
   );
+
+  /// 右键托盘图标的菜单（Windows）。
+  final _trayMenu = TrayMenu(popUp: trayManager.popUpContextMenu);
 
   /// 初始化窗口拦截和托盘。只在 Linux / Windows 上有效。
   Future<void> init() async {
@@ -230,7 +234,7 @@ class AppWindow with WindowListener, TrayListener {
   @override
   void onTrayIconRightMouseDown() {
     if (Platform.isWindows) {
-      unawaited(trayManager.popUpContextMenu());
+      unawaited(_trayMenu.show());
     }
   }
 

@@ -15,7 +15,9 @@ Future<void> main() async {
   databaseFactory = databaseFactoryFfi;
   // 关到托盘和托盘菜单；失败不应让应用起不来。
   await AppServices.instance.window.init().catchError((Object _) {});
-  runApp(const WhisperApp());
+  // 窗口画完第一帧才显示，这里先读好外观、设好标题栏，就不会先闪另一套。
+  await AppServices.instance.appearance.load();
+  runApp(WhisperApp(appearance: AppServices.instance.appearance));
   // 旧版本写下的开机启动项没有 --hidden，这里顺手更新。
   final autostart = Autostart.forPlatform();
   if (autostart != null) {

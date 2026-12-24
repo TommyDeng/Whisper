@@ -42,6 +42,10 @@ class Win32Window {
   // Return a RECT representing the bounds of the current client area.
   RECT GetClientArea();
 
+  // 标题栏用深色还是浅色。默认看系统；用户在应用里选了外观，就按选的来。
+  enum class TitleBarMode { kSystem, kLight, kDark };
+  void SetTitleBarMode(TitleBarMode mode);
+
  protected:
   // Processes and route salient window messages for mouse handling,
   // size change and DPI. Delegates handling of these to member overloads that
@@ -74,8 +78,10 @@ class Win32Window {
   // Retrieves a class instance pointer for |window|
   static Win32Window* GetThisFromHandle(HWND const window) noexcept;
 
-  // Update the window frame's theme to match the system theme.
-  static void UpdateTheme(HWND const window);
+  // 按 |title_bar_mode_| 设置标题栏的深浅。
+  void UpdateTheme(HWND const window);
+
+  TitleBarMode title_bar_mode_ = TitleBarMode::kSystem;
 
   bool quit_on_close_ = false;
 

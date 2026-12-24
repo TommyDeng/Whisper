@@ -612,6 +612,7 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
     if (!mounted) return;
     await showAboutWhisperDialog(
       context,
+      appearance: _services.appearance,
       autostart: Autostart.forPlatform(),
       updater: GithubAppUpdater.forPlatform(),
       onQuitForUpdate: _services.window.quit,
