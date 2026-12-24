@@ -57,9 +57,9 @@
 
 ### 呼出
 
-1. `start(contact)`：`idle` / `ended` 时生成 callId，进入 `outgoing`；先订阅
-   `media.candidates` 和 `media.states`，再 `createOffer()`。媒体打不开则以 `failed` 结束，
-   不发任何信令。
+1. `start(contact)`：`idle` / `ended` 时生成 callId，立刻进入 `outgoing`；等界面把通话条画出来
+   （`nextFrame`，打开麦克风会占住平台线程），再订阅 `media.candidates` 和 `media.states`，
+   然后 `createOffer()`。媒体打不开则以 `failed` 结束，不发任何信令。
 2. 发 `offer`。`transport.send` 返回 `null`（没连上中继）则以 `offline` 结束；否则记住这条
    临时消息的 ID，并启动 `ringTimeout`。
 3. `ringing` → `remoteRinging: true`；`answer` → 取消响铃定时器，进入 `connecting`，
@@ -73,11 +73,23 @@
    `incoming`，记住 SDP，回 `ringing`，启动 `ringTimeout`，**此时不创建媒体**。
 2. 已有通话时：发送方和 callId 都与当前通话相同则忽略（重复投递），否则向发送方回
    `end(<那个 offer 的 callId>, busy)`，当前通话不受影响。
-3. `accept()`：取消响铃定时器，创建媒体并订阅两个流，`acceptOffer(sdp)` 成功后回 `answer`，
-   进入 `connecting`，启动 `connectTimeout`。媒体失败则回 `end(failed)` 并以 `failed` 结束。
-   创建媒体期间状态仍是 `incoming`，这期间再调 `accept()` 无效果（同一通来电只创建一个媒体）。
-4. `decline()`：回 `end(reject)`，以 `declined` 结束。响铃期间收到对方任何 `end` 都以
+3. `accept()`：取消响铃定时器，立刻进入 `connecting` 并启动 `connectTimeout`；画完一帧后创建媒体、
+   订阅两个流，`acceptOffer(sdp)` 成功后重新计 `connectTimeout`，回 `answer`。媒体失败则以 `failed`
+   结束并回 `end(failed)`。进入 `connecting` 之后再调 `accept()` 无效果（同一通来电只创建一个媒体）。
+4. `decline()`：以 `declined` 结束，回 `end(reject)`。响铃期间收到对方任何 `end` 都以
    `missed` 结束。
+
+### 自己这边结束
+
+挂断、拒接、各种超时和媒体失败，都是状态先变成 `ended`，再在后台把 `end` 发给对方，界面不等网络。
+`hangup()` / `decline()` 返回的 Future 在通知发出之后才完成。应用退出前调 `shutdown()`：等还在发的通知
+（最多 1 秒）和还没关完的音频连接，包括刚刚挂断、已经不在界面上的那一通。
+
+### 打开媒体
+
+`WebRtcCallMedia` 同时做两件事：向中继要 TURN 凭据、打开麦克风。凭据只在按下“语音通话”或“接听”之后才要，
+不在打开聊天或响铃时提前取（整个服务每天的份数有限）。录音和播放设备在开始时枚举一次（`CallDevices`），
+系统默认设备没变就不再枚举。
 
 ### ICE 候选
 
@@ -108,17 +120,17 @@
    对方的 `reoffer` / `reanswer` 应用完成之前对方候选先存着。
 7. `media.states` 报 `connected`：`reconnecting` 变回 `false`，取消重连的定时器，
    `connectedAt` 不变（通话时长不清零）。
-8. `reconnectTimeout` 到了还没恢复：发 `end(failed)`，以 `failed` 结束。
+8. `reconnectTimeout` 到了还没恢复：以 `failed` 结束，发 `end(failed)`。
 
 旧版本客户端不认识这三种信令，会直接忽略；和旧版本通话时路径断了，结果和以前一样是超时后
 以 `failed` 结束。
 
 ## 超时、占线与防重放
 
-- `ringTimeout`（默认 45 秒）：呼出后对方一直不接 → 发 `end(hangup)`，以 `timeout` 结束；
+- `ringTimeout`（默认 45 秒）：呼出后对方一直不接 → 以 `timeout` 结束，发 `end(hangup)`；
   来电一直不接 → 以 `missed` 结束，不发信令。
-- `connectTimeout`（默认 30 秒）：进入 `connecting` 后音频连接迟迟未建立 → 发
-  `end(failed)`，以 `failed` 结束。
+- `connectTimeout`（默认 30 秒）：进入 `connecting` 后音频连接迟迟未建立 → 以 `failed` 结束，
+  发 `end(failed)`。
 - 占线：有通话时收到另一个 offer，向发送方回 `end(busy)`。
 - 防重放：每通通话结束都把 callId 记入“已结束”集合（保留最近 64 个）；中继重放已结束通话的
   `offer` 会被直接忽略。`ended` 状态之外，其它信令只有在发送方会话 ID 和 callId 都与当前

@@ -31,6 +31,12 @@ class FlutterWindow : public Win32Window {
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
 
+  // 窗口建好之后才开始记位置，建的过程中的移动不算。
+  bool track_placement_ = false;
+
+  // 正在用鼠标拖动或缩放：松手时记一次就够了。
+  bool in_size_move_ = false;
+
   // 任务栏闪烁通道（whisper/desktop）。
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       desktop_channel_;

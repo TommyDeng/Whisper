@@ -12,15 +12,34 @@ import 'app_database.dart';
 class LocalDatabase {
   static Future<Database> get database => AppDatabase.database;
 
-  /// 插入一条消息（已存在则替换）
-  static Future<void> insertMessage(StoredMessage msg) async {
+  /// 插入一条消息（已存在则替换）。
+  ///
+  /// 给了 [contactId] 时，同一个事务里更新这个联系人的最近消息时间，只刷一次盘。
+  static Future<void> insertMessage(
+    StoredMessage msg, {
+    String? contactId,
+  }) async {
     final db = await database;
-    await db.insert(
-      'messages',
-      msg.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await db.transaction((txn) async {
+      await txn.insert(
+        'messages',
+        msg.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      if (contactId != null) await _touchContact(txn, contactId, msg.timestamp);
+    });
   }
+
+  static Future<void> _touchContact(
+    Transaction txn,
+    String contactId,
+    int timestamp,
+  ) => txn.update(
+    'contacts',
+    {'lastMessageTime': timestamp},
+    where: 'deviceId = ?',
+    whereArgs: [contactId],
+  );
 
   /// 收到的消息删除后，它的 ID 还要记多久。中继最多暂存 7 天，重投不会晚于这个期限。
   static const Duration tombstoneRetention = Duration(days: 30);
@@ -54,14 +73,7 @@ class LocalDatabase {
       );
       if (deleted.isNotEmpty) return false;
       await txn.insert('messages', msg.toMap());
-      if (contactId != null) {
-        await txn.update(
-          'contacts',
-          {'lastMessageTime': msg.timestamp},
-          where: 'deviceId = ?',
-          whereArgs: [contactId],
-        );
-      }
+      if (contactId != null) await _touchContact(txn, contactId, msg.timestamp);
       if (receipt != null) {
         await txn.insert('outbox', {
           'msgId': receipt.msgId,

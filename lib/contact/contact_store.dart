@@ -77,17 +77,6 @@ class ContactStore {
     );
   }
 
-  /// 更新联系人最后消息时间
-  static Future<void> updateContactLastMessageTime(String deviceId, int time) async {
-    final db = await database;
-    await db.update(
-      'contacts',
-      {'lastMessageTime': time},
-      where: 'deviceId = ?',
-      whereArgs: [deviceId],
-    );
-  }
-
   /// 删除联系人
   static Future<void> deleteContact(String deviceId) async {
     final db = await database;

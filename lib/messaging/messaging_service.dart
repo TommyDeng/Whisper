@@ -82,6 +82,9 @@ class MessagingService {
   final Map<String, _Session> _sessions = {}; // 以 sessionId 为键
   final Map<String, _Plain> _plaintext = {}; // msgId → 解密后的内容
   final Set<String> _failed = {};
+
+  /// 刚按下发送、还没存进数据库的文本消息，以 sessionId 为键，按发送顺序。
+  final Map<String, List<ChatMessage>> _unsaved = {};
   final _updates = StreamController<String>.broadcast();
   final _callSignalsController =
       StreamController<({Contact contact, String body})>.broadcast();
@@ -232,6 +235,13 @@ class MessagingService {
     _notify(sessionId);
   }
 
+  /// 所有连接马上重连，不等退避（电脑从睡眠醒来时调用）。
+  void reconnectNow() {
+    for (final session in _sessions.values) {
+      session.client.reconnectNow();
+    }
+  }
+
   /// 断开一位联系人的连接。
   Future<void> detach(Contact contact) => _close(contact.sessionId);
 
@@ -252,17 +262,43 @@ class MessagingService {
 
   /// 发送一条文本。先落库再交给中继；离线时留在待发队列里，连上后自动发出。
   /// [burn] 为 true 时这条消息是阅后即焚的：对方读过之后两边都删除。
+  ///
+  /// 第一个 await 之前就把消息放进 [unsavedMessages] 并通知界面：加密和存盘还没做完，
+  /// 气泡已经能画出来。没存成就拿掉它，把异常交给调用方。
   Future<void> sendText(
     Contact contact,
     String text, {
     bool burn = false,
   }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    await _send(contact, ChatContent.text(text, sentAt: now, burn: burn), (
+    final sessionId = contact.sessionId;
+    final content = ChatContent.text(text, sentAt: now, burn: burn);
+    MessageCodec.validate(content);
+    if (!_sessions.containsKey(sessionId)) throw _noSession();
+    final message = ChatMessage(
+      id: MessageCodec.newMessageId(),
+      isSent: true,
+      timestamp: now,
       text: text,
-      file: null,
-      call: null,
-    ));
+      status: OutgoingStatus.sending,
+      burn: burn,
+    );
+    final unsaved = _unsaved[sessionId] ??= [];
+    unsaved.add(message);
+    _notify(sessionId);
+    try {
+      await _send(
+        contact,
+        content,
+        (text: text, file: null, call: null),
+        id: message.id,
+      );
+    } catch (_) {
+      unsaved.remove(message);
+      _notify(sessionId);
+      rethrow;
+    }
+    unsaved.remove(message);
   }
 
   /// 发送一条文件消息（文件本身已经传到中继上），返回消息 ID。
@@ -310,48 +346,52 @@ class MessagingService {
         // 未接来电算未读（联系人列表红点）；其余已读。
         read: !isMissed,
       ),
+      contactId: contact.deviceId,
     );
     _plaintext[id] = (text: null, file: null, call: record);
-    await ContactStore.updateContactLastMessageTime(contact.deviceId, now);
     _notify(contact.sessionId);
   }
 
+  static StateError _noSession() => StateError('联系人没有可用的会话');
+
+  /// 加密、落库、交给中继，返回消息 ID。
   Future<String> _send(
     Contact contact,
     ChatContent content,
-    _Plain plain,
-  ) async {
-    final burn = content.burn;
-    final now = content.sentAt;
+    _Plain plain, {
+    String? id,
+  }) async {
     final session = _sessions[contact.sessionId];
-    if (session == null) throw StateError('联系人没有可用的会话');
+    if (session == null) throw _noSession();
     final me = await identity();
-    final id = MessageCodec.newMessageId();
+    final msgId = id ?? MessageCodec.newMessageId();
     final payload = await MessageCodec.seal(
       key: await session.key,
       sessionId: contact.sessionId,
       senderRole: contact.peerRole,
-      messageId: id,
+      messageId: msgId,
       content: content,
     );
     await LocalDatabase.insertMessage(
       StoredMessage(
-        msgId: id,
+        msgId: msgId,
         sessionId: contact.sessionId,
         senderPublicKey: me.x25519PublicKeyBase64,
         ciphertext: payload,
         sequenceNumber: 0,
-        timestamp: now,
+        timestamp: content.sentAt,
         direction: 'sent',
-        burnAfterRead: burn,
+        burnAfterRead: content.burn,
       ),
+      contactId: contact.deviceId,
     );
-    _plaintext[id] = plain;
-    await ContactStore.updateContactLastMessageTime(contact.deviceId, now);
+    _plaintext[msgId] = plain;
     // 落库期间会话可能已被替换或关闭；新会话 attach 时会从库里捡起这条
-    if (identical(_sessions[contact.sessionId], session)) session.client.send(id, payload);
+    if (identical(_sessions[contact.sessionId], session)) {
+      session.client.send(msgId, payload);
+    }
     _notify(contact.sessionId);
-    return id;
+    return msgId;
   }
 
   /// 加密一条发给对方的回执，返回它的 id 和密文。
@@ -379,8 +419,15 @@ class MessagingService {
     );
   }
 
-  /// 一个会话的全部消息，已解密，按时间升序。
+  /// 刚按下发送、还没存进数据库的文本消息，按发送顺序。同步返回，界面可以在 [updates]
+  /// 触发的当下就画出来；存好之后它们从这里消失，改由 [messages] 返回，ID 不变。
+  List<ChatMessage> unsavedMessages(String sessionId) =>
+      List.unmodifiable(_unsaved[sessionId] ?? const []);
+
+  /// 一个会话的全部消息，已解密，按时间升序。包括 [unsavedMessages]。
   Future<List<ChatMessage>> messages(Contact contact) async {
+    // 先记下还没存的再查库：查的过程中存好了，也不会两边都没有
+    final unsaved = unsavedMessages(contact.sessionId);
     final stored = await LocalDatabase.getSessionMessages(contact.sessionId);
     final result = <ChatMessage>[];
     var opened = 0;
@@ -403,6 +450,16 @@ class MessagingService {
           burn: message.burnAfterRead,
         ),
       );
+    }
+    if (unsaved.isEmpty) return result;
+    final saved = {for (final message in stored) message.msgId};
+    for (final message in unsaved) {
+      if (saved.contains(message.id)) continue;
+      // 放在存好之后会在的位置，免得气泡跳一下
+      final later = result.indexWhere(
+        (other) => other.timestamp > message.timestamp,
+      );
+      result.insert(later < 0 ? result.length : later, message);
     }
     return result;
   }
@@ -544,6 +601,7 @@ class MessagingService {
     }
     _plaintext.clear();
     _failed.clear();
+    _unsaved.clear();
     _started = false;
   }
 

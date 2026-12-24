@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:whisper/contact/contact.dart';
@@ -210,6 +212,60 @@ void main() {
     connection.push({'type': 'error', 'error': 'too-large', 'id': message.id});
     await Future<void>.delayed(const Duration(milliseconds: 30));
     expect((await service.messages(bobContact)).single.status, OutgoingStatus.failed);
+  });
+
+  test('按下发送的当下就能看到这条消息，存好之后还是同一条', () async {
+    await service.start();
+    final updates = <String>[];
+    final subscription = service.updates.listen(updates.add);
+    addTearDown(subscription.cancel);
+
+    final sending = service.sendText(bobContact, '马上出现', burn: true);
+    final unsaved = service.unsavedMessages(_sessionId).single;
+    expect(unsaved.text, '马上出现');
+    expect(unsaved.status, OutgoingStatus.sending);
+    expect(unsaved.burn, isTrue);
+    await Future<void>.delayed(Duration.zero);
+    expect(updates, contains(_sessionId));
+
+    // 存的过程中反复刷新，始终只有这一条
+    var done = false;
+    unawaited(sending.whenComplete(() => done = true));
+    while (!done) {
+      expect((await service.messages(bobContact)).map((m) => m.id), [unsaved.id]);
+    }
+    expect(service.unsavedMessages(_sessionId), isEmpty);
+    final saved = (await service.messages(bobContact)).single;
+    expect(saved.id, unsaved.id);
+    expect(saved.timestamp, unsaved.timestamp);
+    expect(
+      (await ContactStore.getContact('bob'))!.lastMessageTime,
+      saved.timestamp,
+    );
+  });
+
+  test('没存成：消息消失，把异常交给调用方；消息和联系人时间要么都写要么都不写', () async {
+    await service.start();
+    final db = await AppDatabase.database;
+    await db.execute(
+      "CREATE TRIGGER no_touch BEFORE UPDATE ON contacts "
+      "BEGIN SELECT RAISE(ABORT, 'test'); END",
+    );
+    final sending = service.sendText(bobContact, '存不进去');
+    expect(service.unsavedMessages(_sessionId), hasLength(1));
+    await expectLater(sending, throwsA(isA<DatabaseException>()));
+    expect(service.unsavedMessages(_sessionId), isEmpty);
+    expect(await service.messages(bobContact), isEmpty);
+  });
+
+  test('太长的消息直接报错，不会先冒出来再消失', () async {
+    await service.start();
+    final sending = service.sendText(
+      bobContact,
+      'x' * (MessageCodec.maxTextBytes + 1),
+    );
+    expect(service.unsavedMessages(_sessionId), isEmpty);
+    await expectLater(sending, throwsArgumentError);
   });
 
   test('forget 断开连接并删除本地消息', () async {

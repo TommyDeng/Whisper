@@ -22,7 +22,7 @@ abstract class RelayConnection {
 }
 
 /// 建立连接。升级被中继以 HTTP 状态码拒绝时抛 [RelayRejected]；
-/// 网络不通等其它失败抛任意异常。
+/// 根本没连到中继时抛 [RelayUnreachable]；其它失败抛任意异常。
 typedef RelayConnector = Future<RelayConnection> Function(Uri uri);
 
 /// 中继在 WebSocket 升级前拒绝了连接（响应体为 `{"ok":false,"error":<码>}`）。
@@ -37,6 +37,11 @@ class RelayRejected implements Exception {
 
   @override
   String toString() => 'RelayRejected($status, $error)';
+}
+
+/// 没连到中继：没有网、域名解析不了、连接或 TLS 握手没成。中继没有收到请求。
+class RelayUnreachable implements Exception {
+  const RelayUnreachable();
 }
 
 /// 中继通过 `{"type":"error"}` 帧报告的错误，或客户端自己发现的连接级错误。
