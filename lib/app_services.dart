@@ -26,6 +26,7 @@ import 'files/image_store.dart';
 import 'identity/identity_store.dart';
 import 'messaging/messaging_service.dart';
 import 'pairing/pairing_manager.dart';
+import 'relay/wake_watcher.dart';
 import 'relay/ws_connector.dart';
 import 'session/rtc_config.dart';
 import 'storage/app_database.dart';
@@ -163,6 +164,9 @@ class AppServices {
     return media;
   }
 
+  /// 电脑从睡眠醒来时马上重连。
+  late final _wake = WakeWatcher(onWake: messaging.reconnectNow);
+
   Future<void>? _starting;
   Timer? _retentionTimer;
   Timer? _startRetry;
@@ -191,6 +195,7 @@ class AppServices {
     );
     calls; // 开始监听来电
     files; // 开始监听大文件直传
+    _wake.start();
     // 读不到身份就不连中继：连上了也解不开，却会把消息确认掉，中继随即删除。
     await identityManager.identity;
     await messaging.start();

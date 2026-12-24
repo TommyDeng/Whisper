@@ -27,7 +27,14 @@ Future<RelayConnection> connectWebSocket(
     final random = Random.secure();
     final key = base64.encode(List<int>.generate(16, (_) => random.nextInt(256)));
 
-    final request = await client.openUrl('GET', httpUri).timeout(timeout);
+    final HttpClientRequest request;
+    try {
+      request = await client.openUrl('GET', httpUri).timeout(timeout);
+    } on IOException {
+      throw const RelayUnreachable();
+    } on TimeoutException {
+      throw const RelayUnreachable();
+    }
     request.headers
       ..set(HttpHeaders.connectionHeader, 'Upgrade')
       ..set(HttpHeaders.upgradeHeader, 'websocket')

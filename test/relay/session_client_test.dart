@@ -684,6 +684,132 @@ void main() {
       });
     });
 
+    test('没有网时不会越等越久：网络恢复后 3 秒内就重连；期间状态不来回跳', () {
+      fakeAsync((async) {
+        final relay = FakeRelay();
+        final client = _client(
+          relay,
+          backoff: const [
+            Duration(seconds: 1),
+            Duration(seconds: 2),
+            Duration(seconds: 5),
+            Duration(seconds: 30),
+          ],
+        );
+        final first = _connect(async, relay, client);
+        relay.offline = true;
+        first.drop();
+        async.elapse(const Duration(seconds: 2));
+        final states = _collect(client.states);
+        async.elapse(const Duration(minutes: 30));
+        expect(client.state, SessionLinkState.disconnected);
+        expect(states, isEmpty);
+
+        relay.offline = false;
+        final before = relay.attempts.length;
+        async.elapse(const Duration(seconds: 3));
+        expect(relay.attempts, hasLength(before + 1));
+        expect(client.state, SessionLinkState.connecting);
+        relay.last.push(_welcome());
+        async.flushMicrotasks();
+        expect(client.state, SessionLinkState.connected);
+
+        client.stop();
+        async.flushMicrotasks();
+        expect(async.pendingTimers, isEmpty);
+      });
+    });
+
+    test('reconnectNow：不等退避，马上重连，退避从头算', () {
+      fakeAsync((async) {
+        final relay = FakeRelay();
+        final client = _client(relay);
+        final first = _connect(async, relay, client);
+        relay.refuse = true;
+        first.drop();
+        async.elapse(const Duration(seconds: 4));
+        expect(relay.attempts, hasLength(3), reason: '正在等 5 秒的那一档');
+
+        client.reconnectNow();
+        async.flushMicrotasks();
+        expect(relay.attempts, hasLength(4));
+        async.elapse(const Duration(seconds: 1));
+        expect(relay.attempts, hasLength(5));
+        client.stop();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('reconnectNow：以为还连着的旧连接也换掉，没确认的消息重发', () {
+      fakeAsync((async) {
+        final relay = FakeRelay();
+        final client = _client(relay);
+        final old = _connect(async, relay, client, peerOnline: true);
+        client.send('m1', 'p1');
+
+        client.reconnectNow();
+        async.flushMicrotasks();
+        expect(old.closedByClient, isTrue);
+        expect(relay.connections, hasLength(2));
+        expect(client.state, SessionLinkState.connecting);
+        expect(client.peerOnline, isFalse);
+        relay.last.push(_welcome());
+        async.flushMicrotasks();
+        expect(client.state, SessionLinkState.connected);
+        expect(relay.last.sentOfType('msg').single['id'], 'm1');
+
+        async.elapse(const Duration(minutes: 5));
+        expect(relay.attempts, hasLength(2));
+        client.stop();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('reconnectNow：还没结果的旧尝试作废，不会留下两条连接', () {
+      fakeAsync((async) {
+        final relay = FakeRelay()..gate = Completer<void>();
+        final client = _client(relay)..start();
+        async.flushMicrotasks();
+        final stuck = relay.gate!;
+        relay.gate = null;
+
+        client.reconnectNow();
+        async.flushMicrotasks();
+        relay.last.push(_welcome());
+        async.flushMicrotasks();
+        expect(client.state, SessionLinkState.connected);
+
+        stuck.complete();
+        async.flushMicrotasks();
+        expect(relay.connections, hasLength(2));
+        expect(relay.connections.first.closedByClient, isFalse);
+        expect(relay.connections.last.closedByClient, isTrue);
+        expect(client.state, SessionLinkState.connected);
+        client.stop();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('reconnectNow：没启动、已停止、被顶掉之后都不动', () {
+      fakeAsync((async) {
+        final relay = FakeRelay();
+        final client = _client(relay)..reconnectNow();
+        async.elapse(const Duration(minutes: 1));
+        expect(relay.attempts, isEmpty);
+
+        _connect(async, relay, client).drop(4001);
+        async.flushMicrotasks();
+        client.reconnectNow();
+        async.elapse(const Duration(minutes: 1));
+        expect(relay.attempts, hasLength(1));
+
+        client.stop();
+        client.reconnectNow();
+        async.elapse(const Duration(minutes: 1));
+        expect(relay.attempts, hasLength(1));
+      });
+    });
+
     test('其它拒绝（如 500）当作断线，不说要重新配对', () {
       fakeAsync((async) {
         final relay = FakeRelay()..rejection = const RelayRejected(500);

@@ -232,6 +232,13 @@ class MessagingService {
     _notify(sessionId);
   }
 
+  /// 所有连接马上重连，不等退避（电脑从睡眠醒来时调用）。
+  void reconnectNow() {
+    for (final session in _sessions.values) {
+      session.client.reconnectNow();
+    }
+  }
+
   /// 断开一位联系人的连接。
   Future<void> detach(Contact contact) => _close(contact.sessionId);
 

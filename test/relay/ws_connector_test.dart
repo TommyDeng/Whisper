@@ -85,12 +85,25 @@ void main() {
     );
   });
 
-  test('连不上时抛异常（不是 RelayRejected）', () async {
+  test('连不上时抛 RelayUnreachable', () async {
     final port = server.port;
     await server.close(force: true);
     await expectLater(
       connectWebSocket(Uri.parse('ws://127.0.0.1:$port/echo')),
-      throwsA(isNot(isA<RelayRejected>())),
+      throwsA(isA<RelayUnreachable>()),
+    );
+  });
+
+  test('连上了但迟迟不回应，不算连不到', () async {
+    final silent = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(silent.close);
+    silent.listen((socket) => socket.drain<void>());
+    await expectLater(
+      connectWebSocket(
+        Uri.parse('ws://127.0.0.1:${silent.port}/echo'),
+        timeout: const Duration(milliseconds: 200),
+      ),
+      throwsA(isA<TimeoutException>()),
     );
   });
 }
