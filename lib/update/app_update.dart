@@ -246,8 +246,9 @@ typedef ProcessRun = Future<ProcessResult> Function(
 );
 typedef ProcessSpawn = Future<void> Function(
   String executable,
-  List<String> arguments,
-);
+  List<String> arguments, {
+  Map<String, String>? environment,
+});
 
 class GithubAppUpdater implements AppUpdater {
   GithubAppUpdater({
@@ -307,9 +308,15 @@ class GithubAppUpdater implements AppUpdater {
 
   static Future<void> _spawnDetached(
     String executable,
-    List<String> arguments,
-  ) async {
-    await Process.start(executable, arguments, mode: ProcessStartMode.detached);
+    List<String> arguments, {
+    Map<String, String>? environment,
+  }) async {
+    await Process.start(
+      executable,
+      arguments,
+      environment: environment,
+      mode: ProcessStartMode.detached,
+    );
   }
 
   @override
@@ -409,9 +416,14 @@ class GithubAppUpdater implements AppUpdater {
 
   Future<void> _installWindows(File file) async {
     // 交给一个脱离本进程的批处理：等本进程退出，静默跑安装器，再启动新版本。
-    final script = File(p.join(file.parent.path, 'update.bat'));
-    await script.writeAsString(windowsUpdateScript(file.path, executable));
-    await _spawn('cmd', ['/c', script.path]);
+    // 不能叫 update.bat：安装器认得这个名字，会当成 1.0.14 及更早的脚本删掉。
+    final script = File(p.join(file.parent.path, 'install.bat'));
+    await script.writeAsString(windowsUpdateScript);
+    await _spawn(
+      'cmd',
+      ['/c', script.path],
+      environment: {'WHISPER_SETUP': file.path, 'WHISPER_EXE': executable},
+    );
   }
 
   Future<void> _installDeb(File file) async {
@@ -456,14 +468,13 @@ class GithubAppUpdater implements AppUpdater {
 }
 
 /// Windows 更新用的批处理内容。
-String windowsUpdateScript(String installer, String executable) {
-  // 批处理里 % 要写成 %%。
-  String quote(String path) => '"${path.replaceAll('%', '%%')}"';
-  return '@echo off\r\n'
-      'chcp 65001 >nul\r\n'
-      // 没有控制台时 timeout 不能用，拿 ping 等两秒让旧进程退出。
-      'ping -n 3 127.0.0.1 >nul\r\n'
-      '${quote(installer)} /SILENT /SUPPRESSMSGBOXES /NORESTART '
-      '/CLOSEAPPLICATIONS\r\n'
-      'start "" ${quote(executable)}\r\n';
-}
+///
+/// 路径由环境变量传进来，脚本里只能有 ASCII：脱离控制台运行时 `chcp` 不起作用，
+/// 中文 Windows 按 GBK 读脚本，写在里面的中文路径（安装目录就叫“耳语 Whisper”）会变成乱码。
+const windowsUpdateScript =
+    '@echo off\r\n'
+    // 没有控制台时 timeout 不能用，拿 ping 等两秒让旧进程退出。
+    'ping -n 3 127.0.0.1 >nul\r\n'
+    '"%WHISPER_SETUP%" /SILENT /SUPPRESSMSGBOXES /NORESTART '
+    '/CLOSEAPPLICATIONS\r\n'
+    'start "" "%WHISPER_EXE%"\r\n';

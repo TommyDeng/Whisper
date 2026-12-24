@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:whisper/update/app_update.dart';
 
 /// 假的 Release：校验和文件和签名用 v1.0.5 的真实文件，安装包内容可以指定。
@@ -142,18 +143,15 @@ void main() {
     );
   });
 
-  test('Windows 更新脚本：先装再启动，路径加引号', () {
-    final script = windowsUpdateScript(
-      r'C:\Temp\100%\Whisper-Setup-1.0.6-x64.exe',
-      r'C:\Program Files\Whisper\whisper.exe',
-    );
-    final lines = const LineSplitter().convert(script);
+  test('Windows 更新脚本：先装再启动，只有 ASCII，路径都从环境变量来', () {
+    final lines = const LineSplitter().convert(windowsUpdateScript);
     final install = lines.indexWhere((line) => line.contains('/SILENT'));
     final launch = lines.indexWhere((line) => line.startsWith('start ""'));
-    expect(install, greaterThan(0));
+    expect(lines[install], startsWith('"%WHISPER_SETUP%" '));
+    expect(lines[launch], 'start "" "%WHISPER_EXE%"');
     expect(launch, greaterThan(install));
-    expect(lines[install], startsWith(r'"C:\Temp\100%%\Whisper-Setup'));
-    expect(lines[launch], r'start "" "C:\Program Files\Whisper\whisper.exe"');
+    // 中文 Windows 按 GBK 读脚本，出现非 ASCII 字符就会乱码
+    expect(windowsUpdateScript.codeUnits, everyElement(lessThan(128)));
   });
 
   group('GithubAppUpdater', () {
@@ -174,7 +172,7 @@ void main() {
       appImagePath: appImagePath,
       http: http,
       run: run ?? (_, _) async => ProcessResult(0, 0, '', ''),
-      spawn: spawn ?? (_, _) async {},
+      spawn: spawn ?? (_, _, {environment}) async {},
       ownPid: 4242,
       tempRoot: temp,
     );
@@ -232,7 +230,7 @@ void main() {
           ran.add([exe, ...args]);
           return ProcessResult(0, 0, '', '');
         },
-        spawn: (exe, args) async => spawned.add([exe, ...args]),
+        spawn: (exe, args, {environment}) async => spawned.add([exe, ...args]),
       ).install(file);
       expect(ran.single, ['pkexec', 'apt-get', 'install', '-y', file.path]);
       expect(spawned.single.first, '/bin/sh');
@@ -246,7 +244,7 @@ void main() {
           updater(
             _FakeHttp(),
             run: (_, _) async => ProcessResult(0, code, '', ''),
-            spawn: (_, _) async => spawned = true,
+            spawn: (_, _, {environment}) async => spawned = true,
           ).install(File('${temp.path}/x.deb')),
           throwsA(
             isA<UpdateException>().having(
@@ -271,7 +269,7 @@ void main() {
         kind: InstallKind.linuxAppImage,
         appImagePath: target.path,
         run: Process.run,
-        spawn: (exe, args) async => spawned.add([exe, ...args]),
+        spawn: (exe, args, {environment}) async => spawned.add([exe, ...args]),
       ).install(file);
       expect(target.readAsStringSync(), 'new');
       expect(target.statSync().modeString(), contains('x'));
@@ -283,16 +281,24 @@ void main() {
       final file = File('${temp.path}/Whisper-Setup-1.0.6-x64.exe')
         ..writeAsStringSync('x');
       final spawned = <List<String>>[];
+      Map<String, String>? passed;
       await updater(
         _FakeHttp(),
         kind: InstallKind.windowsInstaller,
-        spawn: (exe, args) async => spawned.add([exe, ...args]),
+        spawn: (exe, args, {environment}) async {
+          spawned.add([exe, ...args]);
+          passed = environment;
+        },
       ).install(file);
       expect(spawned.single.sublist(0, 2), ['cmd', '/c']);
-      expect(
-        File(spawned.single[2]).readAsStringSync(),
-        contains('Whisper-Setup-1.0.6-x64.exe" /SILENT'),
-      );
+      final script = File(spawned.single[2]);
+      expect(script.readAsStringSync(), windowsUpdateScript);
+      // 安装器会把叫 update.bat 的当成旧版本的脚本删掉
+      expect(p.basename(script.path), 'install.bat');
+      expect(passed, {
+        'WHISPER_SETUP': file.path,
+        'WHISPER_EXE': '/opt/whisper/whisper',
+      });
     });
 
     test('便携包不能自动更新', () async {
