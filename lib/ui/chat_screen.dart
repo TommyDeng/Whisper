@@ -4,27 +4,32 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' hide MessageCodec;
 import 'package:path/path.dart' as p;
 
 import '../app_services.dart';
 import '../contact/contact.dart';
-import '../files/file_send_plan.dart';
+import '../files/file_send_queue.dart';
 import '../files/file_share_service.dart';
 import '../messaging/call_record.dart';
 import '../messaging/message_codec.dart';
 import '../messaging/messaging_service.dart';
 import '../relay/session_client.dart';
 import 'app_theme.dart';
+import 'busy_action.dart';
 import 'call_overlay.dart' show formatCallDuration;
+import 'chat_composer.dart';
+import 'chat_draft.dart';
+import 'chat_images.dart';
 import 'chat_text.dart';
 import 'clipboard_image.dart';
 import 'file_drop.dart';
 import 'file_transfer_ui.dart';
+import 'image_viewer.dart';
 
 /// 聊天气泡
 class ChatBubble extends StatelessWidget {
@@ -229,6 +234,9 @@ class ChatScreen extends StatefulWidget {
   /// 用系统程序打开文件（播放视频）；测试时替换。
   final Future<void> Function(String path)? openFile;
   final Future<bool> Function(String path)? copyImage;
+  final ChatDrafts? drafts;
+  final PasteSource pasteSource;
+  final ViewerWindow viewerWindow;
 
   /// 单栏时给：标题栏左边出现返回按钮。分栏时不给。
   final VoidCallback? onBack;
@@ -246,6 +254,9 @@ class ChatScreen extends StatefulWidget {
     this.revealFile,
     this.openFile,
     this.copyImage,
+    this.drafts,
+    this.pasteSource = const PasteSource(),
+    this.viewerWindow = const ViewerWindow(),
     this.onBack,
     this.onRead,
   });
@@ -262,7 +273,14 @@ class _ChatScreenState extends State<ChatScreen> {
   late final FileLocationPicker _picker =
       widget.filePicker ?? const DesktopFileLocationPicker();
 
-  final _textController = TextEditingController();
+  /// 没发出去的文字和附件，离开这个聊天也留着。
+  late final ChatDraft _draft =
+      (widget.drafts ?? AppServices.instance.chatDrafts).of(
+        widget.contact.deviceId,
+      );
+
+  /// 各个按钮的“进行中”：固定的几个用名字取，文件消息和来传用它们的 ID 取。
+  final _busy = BusyGroup();
   final _focusNode = FocusNode();
   final _scrollController = ScrollController();
 
@@ -273,10 +291,13 @@ class _ChatScreenState extends State<ChatScreen> {
   StreamSubscription<String>? _fileSub;
   List<ChatMessage> _messages = [];
   Map<String, String> _localPaths = {};
+
+  /// 已经查过在不在的本地文件：路径 → 不在了。在后台查，重画时只看结果。
+  final _missing = <String, bool>{};
   late bool _verified = widget.contact.isVerified;
   late bool _burn = widget.contact.burnAfterRead;
   bool _dropHover = false; // 正有文件拖到窗口上方
-  Future<void> _dropQueue = Future<void>.value(); // 拖进来的文件一个接一个发
+  bool _askingRelay = false; // 正在问要不要经服务器中转
   bool _isLoading = true;
   bool _reloading = false;
   bool _reloadAgain = false;
@@ -294,9 +315,10 @@ class _ChatScreenState extends State<ChatScreen> {
     });
     _fileSub = _files.updates.listen((sessionId) {
       if (sessionId != _sessionId) return;
-      // 进度在内存里，先刷新；本地路径是异步读库，稍后再补。
+      // 传输状态在内存里，先刷新；本地路径是异步读库，稍后再补。
       if (mounted) setState(() {});
       unawaited(_loadLocalPaths());
+      unawaited(_askQueued());
     });
     _scrollController.addListener(_onScroll);
     unawaited(_loadMessages());
@@ -304,11 +326,16 @@ class _ChatScreenState extends State<ChatScreen> {
     AppServices.instance.uiFocus
       ..enterSession(_sessionId)
       ..addListener(_onFocusChanged);
+    // 离开期间有文件直传不了，回来时接着问
+    WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_askQueued()));
   }
 
   /// 窗口回到前台：不在的时候收到的消息这时才算读过。
   void _onFocusChanged() {
-    if (AppServices.instance.uiFocus.userIsLooking) unawaited(_loadMessages());
+    if (!AppServices.instance.uiFocus.userIsLooking) return;
+    unawaited(_loadMessages());
+    // 在别的窗口里可能删了或移走了文件
+    unawaited(_checkFiles(_localPaths.values, again: true));
   }
 
   void _onScroll() {
@@ -345,7 +372,7 @@ class _ChatScreenState extends State<ChatScreen> {
           .then<void>((_) {}, onError: (_) {}),
     );
     _scrollController.dispose();
-    _textController.dispose();
+    _busy.dispose();
     _focusNode.dispose();
     super.dispose();
   }
@@ -370,6 +397,7 @@ class _ChatScreenState extends State<ChatScreen> {
         try {
           paths = await _files.localPaths(_sessionId);
         } catch (_) {}
+        await _checkFiles(paths.values);
         if (!mounted) return;
         setState(() {
           _messages = messages;
@@ -401,194 +429,251 @@ class _ChatScreenState extends State<ChatScreen> {
     } catch (_) {
       return;
     }
+    await _checkFiles(paths.values);
     if (!mounted) return;
     setState(() => _localPaths = paths);
   }
 
-  Future<void> _sendMessage() async {
-    final text = _textController.text.trim();
-    if (text.isEmpty) return;
-    _textController.clear();
+  /// 在后台查本地文件还在不在。[again] 为 false 时只查没查过的。
+  Future<void> _checkFiles(Iterable<String> paths, {bool again = false}) async {
+    final todo = {
+      for (final path in paths)
+        if (again || !_missing.containsKey(path)) path,
+    };
+    if (todo.isEmpty) return;
+    final found = await Future.wait([
+      for (final path in todo)
+        File(path).exists().catchError((Object _) => false),
+    ]);
+    if (!mounted) return;
+    var changed = false;
+    for (final (index, path) in todo.indexed) {
+      changed = _missing[path] != !found[index] || changed;
+      _missing[path] = !found[index];
+    }
+    if (changed) setState(() {});
+  }
+
+  // --- 发送 -----------------------------------------------------------------
+
+  /// 回车或点发送：文字马上发，附件交给队列，互不等待。
+  void _submit() {
+    final draft = _draft;
+    final text = draft.text.text.trim();
+    if (utf8.encode(text).length > MessageCodec.maxTextBytes) {
+      _toast('消息太长了（上限约 ${MessageCodec.maxTextBytes ~/ 1024} KB），请分几条发。');
+      return;
+    }
+    if (text.isNotEmpty) {
+      draft.text.clear();
+      unawaited(_sendText(draft, text));
+    }
     _focusNode.requestFocus();
+    if (draft.attachments.isEmpty) return;
+    if (_burn) {
+      _toast('阅后即焚开着时不能发文件。');
+      return;
+    }
+    unawaited(_sendAttachments(draft));
+  }
+
+  Future<void> _sendText(ChatDraft draft, String text) async {
     try {
       await _messaging.sendText(widget.contact, text, burn: _burn);
-    } on ArgumentError {
-      _textController.text = text;
-      _toast('消息太长了（上限约 ${MessageCodec.maxTextBytes ~/ 1024} KB），请分几条发。');
     } catch (_) {
-      _textController.text = text;
+      draft.putBackText(text);
       _toast('发送失败，请稍后再试。');
     }
   }
 
-  Future<void> _sendFile() async {
-    if (_burn) return;
-    final String? path;
+  Future<void> _sendAttachments(ChatDraft draft) async {
+    if (_askingRelay) return;
+    var items = draft.attachments;
+    // 对方不在线就只能中转，先问过再从附件栏拿走：取消的话附件还在
+    final viaRelay = !_messaging.peerOnline(_sessionId);
+    if (viaRelay) {
+      if (!await _askRelay('offline', [for (final item in items) item.size])) {
+        return;
+      }
+      items = [
+        for (final item in items)
+          if (canRelay(item.size)) item,
+      ];
+    }
+    draft.take(items);
+    _files.queue.add(widget.contact, [
+      for (final item in items)
+        (file: File(item.path), name: item.name, size: item.size),
+    ], viaRelay: viaRelay);
+  }
+
+  Future<bool> _askRelay(String reason, List<int> sizes) async {
+    _askingRelay = true;
     try {
-      path = await _picker.pickSource();
+      return await confirmRelaySend(context, reason: reason, sizes: sizes);
+    } finally {
+      _askingRelay = false;
+    }
+  }
+
+  /// 队列里有直传不了的文件，就问要不要改走中转；一批只问一次。
+  /// 不同意或太大的放回附件栏。
+  Future<void> _askQueued() async {
+    while (mounted && !_askingRelay) {
+      final items = _files.queue.ask(_sessionId);
+      if (items.isEmpty) return;
+      var relay = const <QueuedFile>[];
+      try {
+        final agreed = await _askRelay(items.first.confirmReason ?? 'offline', [
+          for (final item in items) item.size,
+        ]);
+        if (agreed) {
+          relay = [
+            for (final item in items)
+              if (canRelay(item.size)) item,
+          ];
+        }
+      } finally {
+        final back = _files.queue.answer(items, relay: relay);
+        if (back.isNotEmpty) {
+          _draft.putBack([
+            for (final item in back)
+              DraftAttachment(path: item.file.path, size: item.size),
+          ]);
+        }
+      }
+    }
+  }
+
+  // --- 添加附件和粘贴 -----------------------------------------------------------
+
+  Future<void> _pickFiles() async {
+    final draft = _draft;
+    final List<String> paths;
+    try {
+      paths = await _picker.pickSources();
     } catch (_) {
       _toast('无法打开文件选择框。');
       return;
     }
-    if (!mounted || path == null || path.isEmpty) return;
-    await _sendFileFromPath(path);
+    await _addFiles(draft, paths);
   }
 
-  /// 把已有文件（选文件或粘贴的图片）按当前在线情况发出去。
-  Future<void> _sendFileFromPath(String path) async {
-    if (_burn) return;
-    final file = File(path);
-    int size;
-    try {
-      size = await file.length();
-    } on FileSystemException {
-      size = 0;
-    }
-
-    final online = _messaging.peerOnline(_sessionId);
-    final plan = planFileSend(
-      size: size,
-      peerOnline: online,
-      directAvailable: true,
-    );
-    await _followFilePlan(plan, file, size);
+  /// 放进附件栏，没放进去的说明原因。
+  Future<void> _addFiles(
+    ChatDraft draft,
+    List<String> paths, {
+    bool pasted = false,
+  }) async {
+    if (paths.isEmpty) return;
+    final result = await draft.addPaths(paths, pasted: pasted);
+    final problems = [
+      if (result.folders > 0) '不能发送文件夹',
+      if (result.unreadable > 0) '${result.unreadable} 个文件读不到',
+      if (result.overflow > 0)
+        '一次最多 $kMaxAttachments 个，有 ${result.overflow} 个没加进来',
+    ];
+    if (problems.isNotEmpty) _toast('${problems.join('；')}。');
+    if (mounted && result.added > 0) _focusNode.requestFocus();
   }
 
-  void _insertClipboardText(String value) {
-    final current = _textController;
-    final selection = current.selection;
-    final text = current.text;
-    final start = selection.isValid ? selection.start : text.length;
-    final end = selection.isValid ? selection.end : text.length;
-    final next = text.replaceRange(start, end, value);
-    current.value = TextEditingValue(
-      text: next,
-      selection: TextSelection.collapsed(offset: start + value.length),
-    );
-  }
-
-  /// Ctrl+V：剪贴板是图片就当文件发（阅后即焚时不发文件），否则插入文字。
-  Future<void> _pasteIntoChat() async {
-    if (!_burn) {
-      try {
-        // 存到应用自己的图片目录：放系统临时目录的话重启后气泡里的图就没了。
-        final file = await saveClipboardImage(
-          directory: await AppServices.instance.chatImages.directory(),
-        );
-        if (file != null) {
-          await _sendFileFromPath(file.path);
-          return;
-        }
-      } catch (_) {
-        // 读图失败时退回粘贴文字。
-      }
-    }
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    final text = data?.text;
-    if (text == null || text.isEmpty) return;
-    _insertClipboardText(text);
-  }
-
-  Future<void> _followFilePlan(FileSendPlan plan, File file, int size) async {
-    switch (plan.action) {
-      case FileSendAction.tooLarge:
-        _toast(fileTransferErrorText('too-large-direct'));
-        return;
-      case FileSendAction.direct:
-        await _files.sendDirect(widget.contact, file);
-        if (!mounted) return;
-        await _maybeFallbackToRelay(file, size);
-        return;
-      case FileSendAction.relayConfirm:
-        final confirmed = await confirmRelaySend(
-          context,
-          reason: plan.reason ?? 'offline',
-          size: size,
-        );
-        if (!confirmed || !mounted) return;
-        await _files.sendViaRelay(widget.contact, file);
-        return;
-      case FileSendAction.relayUnavailable:
-        await showRelayUnavailable(
-          context,
-          reason: plan.reason ?? 'offline',
-          size: size,
-        );
-        return;
-    }
-  }
-
-  /// 直传因为对方离线或没有点对点直连失败时，再问用户要不要改走中转。
-  Future<void> _maybeFallbackToRelay(File file, int size) async {
-    final failed = _files
-        .uploads(_sessionId)
-        .where((state) => state.isDirect && canFallbackToRelay(state.error))
-        .toList();
-    if (failed.isEmpty) return;
-    final state = failed.last;
-    final reason = state.error!;
-    _files.cancel(state.id);
-    if (!mounted) return;
-    final plan = planFileSend(
-      size: size,
-      peerOnline: false,
-      directFailure: reason,
-    );
-    await _followFilePlan(plan, file, size);
-  }
-
-  Future<void> _acceptIncoming(FileTransferState state) async {
-    final String? path;
-    try {
-      path = await _picker.pickSavePath(suggestedName: state.name);
-    } catch (_) {
-      _toast('无法打开保存对话框。');
+  void _onFilesDropped(List<String> paths) {
+    if (_burn) {
+      _toast('阅后即焚开着时不能发文件。');
       return;
     }
-    if (!mounted || path == null || path.isEmpty) return;
+    unawaited(_addFiles(_draft, paths));
+  }
+
+  /// Ctrl+V、Shift+Insert 和右键粘贴：文件和图片进附件栏，文字插到光标处。
+  Future<void> _paste() async {
+    final draft = _draft;
+    final done = Completer<void>();
+    try {
+      final content = await readPaste(
+        widget.pasteSource,
+        // 大截图要读一会儿：让回形针转圈
+        beforeImage: () {
+          if (mounted) unawaited(_busy.of('attach').run(() => done.future));
+        },
+      );
+      await _addPasted(draft, content);
+    } finally {
+      done.complete();
+    }
+  }
+
+  Future<void> _addPasted(ChatDraft draft, PastedContent? content) async {
+    switch (content) {
+      case null:
+        return;
+      case PastedText(:final text):
+        insertAtCursor(draft, mounted ? _focusNode : null, text);
+      case PastedFiles() || PastedImage() when _burn:
+        _toast('阅后即焚开着时不能发文件。');
+      case PastedFiles(:final paths):
+        await _addFiles(draft, paths);
+      case PastedImage(:final image):
+        try {
+          // 存到应用自己的图片目录：放系统临时目录的话重启后气泡里的图就没了。
+          final file = await writeClipboardImageToTemp(
+            image: image,
+            directory: await AppServices.instance.chatImages.directory(),
+          );
+          await _addFiles(draft, [file.path], pasted: true);
+        } catch (_) {
+          _toast('粘贴图片失败。');
+        }
+    }
+  }
+
+  // --- 接收、保存和打开 ----------------------------------------------------------
+
+  /// 选保存位置；取消、打不开对话框或位置不能用时返回 null。
+  Future<File?> _pickTarget(String suggestedName, {String? source}) async {
+    final String? path;
+    try {
+      path = await _picker.pickSavePath(suggestedName: suggestedName);
+    } catch (_) {
+      _toast('无法打开保存对话框。');
+      return null;
+    }
+    if (!mounted || path == null || path.isEmpty) return null;
     final target = File(path);
+    if (source != null && _sameFile(target, source)) return target;
     try {
       if (await target.exists()) {
-        if (!mounted) return;
+        if (!mounted) return null;
         final overwrite = await confirmOverwrite(
           context,
           p.basename(target.path),
         );
-        if (!mounted || !overwrite) return;
+        if (!mounted || !overwrite) return null;
       }
     } on FileSystemException {
       _toast('无法访问所选的保存位置。');
-      return;
+      return null;
     }
-    await _files.acceptIncoming(state.id, target);
+    return target;
+  }
+
+  static bool _sameFile(File target, String source) =>
+      p.equals(target.absolute.path, File(source).absolute.path);
+
+  Future<void> _acceptIncoming(FileTransferState state) async {
+    final target = await _pickTarget(state.name);
+    // 不等传完：之后的进度由卡片自己显示
+    if (target != null) unawaited(_files.acceptIncoming(state.id, target));
   }
 
   Future<void> _download(ChatMessage message) async {
     final offer = message.file;
     if (offer == null) return;
-    final String? path;
-    try {
-      path = await _picker.pickSavePath(suggestedName: offer.safeName);
-    } catch (_) {
-      _toast('无法打开保存对话框。');
-      return;
-    }
-    if (!mounted || path == null || path.isEmpty) return;
-    final target = File(path);
-    try {
-      if (await target.exists()) {
-        if (!mounted) return;
-        final overwrite = await confirmOverwrite(
-          context,
-          p.basename(target.path),
-        );
-        if (!mounted || !overwrite) return;
-      }
-    } on FileSystemException {
-      _toast('无法访问所选的保存位置。');
-      return;
-    }
-    await _files.download(widget.contact, message, target);
+    final target = await _pickTarget(offer.safeName);
+    if (target == null) return;
+    final running = _files.downloadState(message.id);
+    if (running != null && !running.failed) return;
+    unawaited(_files.download(widget.contact, message, target));
   }
 
   Future<void> _reveal(String path) async {
@@ -597,6 +682,7 @@ class _ChatScreenState extends State<ChatScreen> {
       await reveal(path);
     } catch (_) {
       _toast('无法打开所在位置。');
+      unawaited(_checkFiles([path], again: true));
     }
   }
 
@@ -606,6 +692,7 @@ class _ChatScreenState extends State<ChatScreen> {
       await open(path);
     } catch (_) {
       _toast('无法打开这个文件。');
+      unawaited(_checkFiles([path], again: true));
     }
   }
 
@@ -620,29 +707,10 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _saveImage(String path, String name) async {
-    final String? chosen;
+    final target = await _pickTarget(name, source: path);
+    if (target == null) return;
     try {
-      chosen = await _picker.pickSavePath(suggestedName: name);
-    } catch (_) {
-      _toast('无法打开保存对话框。');
-      return;
-    }
-    if (!mounted || chosen == null || chosen.isEmpty) return;
-    final target = File(chosen);
-    try {
-      if (p.equals(target.absolute.path, File(path).absolute.path)) {
-        _toast('已保存图片', error: false);
-        return;
-      }
-      if (await target.exists()) {
-        if (!mounted) return;
-        final overwrite = await confirmOverwrite(
-          context,
-          p.basename(target.path),
-        );
-        if (!mounted || !overwrite) return;
-      }
-      await File(path).copy(target.path);
+      if (!_sameFile(target, path)) await File(path).copy(target.path);
     } on FileSystemException {
       _toast('保存图片失败。');
       return;
@@ -650,13 +718,30 @@ class _ChatScreenState extends State<ChatScreen> {
     _toast('已保存图片', error: false);
   }
 
-  bool _pathMissing(String? path) {
-    if (path == null) return false;
-    try {
-      return !File(path).existsSync();
-    } on FileSystemException {
-      return true;
-    }
+  /// 看大图；← → 能翻到这个聊天里其它已经在本机的图片。
+  void _viewImage(String messageId, Rect origin, Object token) {
+    final images = <ViewerImage>[
+      for (final message in _messages)
+        if (message.file case final file? when isImageFileName(file.safeName))
+          if (_localPaths[message.id] case final path?
+              when _missing[path] != true)
+            ViewerImage(id: message.id, path: path, name: file.safeName),
+    ];
+    final initial = images.indexWhere((image) => image.id == messageId);
+    if (initial < 0) return;
+    unawaited(
+      showImageViewer(
+        context,
+        images: images,
+        initial: initial,
+        busyOf: (image) => _busy.of(image.id),
+        onCopy: (image) => _copyImage(image.path),
+        onSave: (image) => _saveImage(image.path, image.name),
+        origin: origin,
+        token: token,
+        window: widget.viewerWindow,
+      ),
+    );
   }
 
   void _toast(String text, {bool error = true}) {
@@ -713,25 +798,34 @@ class _ChatScreenState extends State<ChatScreen> {
             onPressed: () => Navigator.of(context).pop(),
             child: const Text('关闭'),
           ),
-          if (_verified)
-            OutlinedButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: const Text('取消已验证标记'),
-            )
-          else
-            FilledButton(
-              onPressed: () => Navigator.of(context).pop(true),
-              child: const Text('已核对一致'),
-            ),
+          BusyAction(
+            onRun: () async {
+              final next = !_verified;
+              try {
+                await ContactStore.updateContactVerification(
+                  widget.contact.deviceId,
+                  next,
+                );
+              } catch (_) {
+                _toast('没有保存成功，请再试一次。');
+                return;
+              }
+              if (context.mounted) Navigator.of(context).pop(next);
+            },
+            builder: (context, onPressed, busy) => _verified
+                ? OutlinedButton(
+                    onPressed: onPressed,
+                    child: BusyLabel('取消已验证标记', busy: busy),
+                  )
+                : FilledButton(
+                    onPressed: onPressed,
+                    child: BusyLabel('已核对一致', busy: busy),
+                  ),
+          ),
         ],
       ),
     );
-    if (verified == null) return;
-    await ContactStore.updateContactVerification(
-      widget.contact.deviceId,
-      verified,
-    );
-    if (mounted) setState(() => _verified = verified);
+    if (verified != null && mounted) setState(() => _verified = verified);
   }
 
   Future<void> _toggleBurn() async {
@@ -789,7 +883,7 @@ class _ChatScreenState extends State<ChatScreen> {
           if (!mounted || hover == _dropHover) return;
           setState(() => _dropHover = hover);
         },
-        onFile: _onFileDropped,
+        onFiles: _onFilesDropped,
         child: Stack(
           children: [
             _buildBody(uploads, incoming),
@@ -811,7 +905,7 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
         alignment: Alignment.center,
         child: Text(
-          _burn ? '阅后即焚模式下不能发文件' : '松开发送给 ${widget.contactName}',
+          _burn ? '阅后即焚开着时不能发文件' : '松手添加',
           style: TextStyle(
             color: _burn ? AppTheme.alert : AppTheme.accent,
             fontSize: 16,
@@ -821,62 +915,86 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  /// 拖进窗口的文件：按松手时的顺序一个接一个发出去。
-  void _onFileDropped(String path) {
-    _dropQueue = _dropQueue.then((_) => _sendDropped(path));
-  }
-
-  Future<void> _sendDropped(String path) async {
-    if (!mounted) return;
-    if (_burn) {
-      _toast('阅后即焚模式下不能发文件。');
-      return;
-    }
-    if (await FileSystemEntity.isDirectory(path)) {
-      _toast('不能发送文件夹：${p.basename(path)}');
-      return;
-    }
-    if (!mounted) return;
-    await _sendFileFromPath(path);
-  }
-
   Widget _buildBody(
     List<FileTransferState> uploads,
     List<FileTransferState> incoming,
   ) {
-    return Column(
-      children: [
-        _buildHeader(),
-        Expanded(child: _buildMessages()),
-        for (final state in uploads)
-          FileUploadTile(
-            key: ValueKey('upload-${state.id}'),
-            name: state.name,
-            done: state.done,
-            total: state.total,
-            error: state.error,
-            isDirect: state.isDirect,
-            onCancel: () => _files.cancel(state.id),
-          ),
-        for (final state in incoming)
-          FileIncomingTile(
-            key: ValueKey('incoming-${state.id}'),
-            name: state.name,
-            size: state.total,
-            done: state.done,
-            total: state.total,
-            error: state.error,
-            needsAccept: state.needsAccept,
-            onAccept: state.needsAccept
-                ? () => unawaited(_acceptIncoming(state))
-                : null,
-            onDecline: state.needsAccept
-                ? () => _files.declineIncoming(state.id)
-                : null,
-            onCancel: state.needsAccept ? null : () => _files.cancel(state.id),
-          ),
-        _buildComposer(),
-      ],
+    final queued = _files.queue.waiting(_sessionId);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final height = constraints.maxHeight;
+        return Column(
+          children: [
+            _buildHeader(),
+            Expanded(child: _buildMessages()),
+            if (uploads.isNotEmpty || incoming.isNotEmpty || queued.isNotEmpty)
+              // 排队的文件多了就在里面滚动，不把聊天内容挤没
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: math.min(240, height * 0.3),
+                ),
+                child: SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      for (final state in incoming) _buildIncoming(state),
+                      for (final state in uploads)
+                        FileUploadTile(
+                          key: ValueKey('upload-${state.id}'),
+                          name: state.name,
+                          progress: state.progress,
+                          total: state.total,
+                          error: state.error,
+                          isDirect: state.isDirect,
+                          onCancel: () => _files.cancel(state.id),
+                        ),
+                      for (final item in queued)
+                        FileQueuedTile(
+                          key: ValueKey('queued-${item.id}'),
+                          name: item.name,
+                          needsConfirm: item.confirmReason != null,
+                          waitingForPeer: item.waitingForPeer,
+                          onCancel: () => _files.cancel(item.id),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ChatComposer(
+              draft: _draft,
+              focusNode: _focusNode,
+              burn: _burn,
+              attachBusy: _busy.of('attach'),
+              maxHeight: height * 0.5,
+              onAttach: _pickFiles,
+              onSubmit: _submit,
+              onPaste: () => unawaited(_paste()),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildIncoming(FileTransferState state) {
+    return BusyAction(
+      key: ValueKey('incoming-${state.id}'),
+      controller: _busy.of(state.id),
+      system: true,
+      onRun: state.needsAccept ? () => _acceptIncoming(state) : null,
+      builder: (context, onAccept, busy) => FileIncomingTile(
+        name: state.name,
+        size: state.total,
+        progress: state.progress,
+        total: state.total,
+        error: state.error,
+        needsAccept: state.needsAccept,
+        busy: busy,
+        onAccept: onAccept,
+        onDecline: state.needsAccept
+            ? () => _files.declineIncoming(state.id)
+            : null,
+        onCancel: state.needsAccept ? null : () => _files.cancel(state.id),
+      ),
     );
   }
 
@@ -905,7 +1023,8 @@ class _ChatScreenState extends State<ChatScreen> {
               child: Tooltip(
                 message: '查看安全码',
                 child: InkWell(
-                  onTap: _showSafetyCode,
+                  onTap: () =>
+                      unawaited(_busy.of('safety').run(_showSafetyCode)),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -962,7 +1081,7 @@ class _ChatScreenState extends State<ChatScreen> {
           SquareIconButton(
             tooltip: '语音通话',
             icon: Icons.call_outlined,
-            onPressed: () => unawaited(_startCall()),
+            onPressed: () => unawaited(_busy.of('call').run(_startCall)),
           ),
           const SizedBox(width: 4),
           TermIconButton(
@@ -971,79 +1090,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 ? Icons.local_fire_department
                 : Icons.local_fire_department_outlined,
             color: _burn ? AppTheme.alert : AppTheme.text2,
-            onPressed: () => unawaited(_toggleBurn()),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildComposer() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 20, 16),
-      child: Row(
-        children: [
-          TermIconButton(
-            tooltip: _burn ? kBurnDisablesFileSend : '发送文件',
-            icon: Icons.attach_file,
-            onPressed: _burn ? null : () => unawaited(_sendFile()),
-          ),
-          const SizedBox(width: 4),
-          Expanded(
-            child: CallbackShortcuts(
-              bindings: {
-                const SingleActivator(
-                  LogicalKeyboardKey.keyV,
-                  control: true,
-                ): () =>
-                    unawaited(_pasteIntoChat()),
-                const SingleActivator(
-                  LogicalKeyboardKey.keyV,
-                  meta: true,
-                ): () =>
-                    unawaited(_pasteIntoChat()),
-              },
-              child: TextField(
-                controller: _textController,
-                focusNode: _focusNode,
-                autofocus: true,
-                style: const TextStyle(color: AppTheme.text, fontSize: 14.5),
-                decoration: InputDecoration(
-                  hintText: _burn ? '输入消息（阅后即焚）' : '输入消息',
-                  isDense: true,
-                  contentPadding: const EdgeInsets.symmetric(vertical: 11),
-                  // 终端提示符。
-                  prefixIcon: Padding(
-                    padding: const EdgeInsets.only(left: 14, right: 8),
-                    child: Text(
-                      '>',
-                      style: AppTheme.mono(
-                        color: AppTheme.accent,
-                        size: 14.5,
-                        weight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  prefixIconConstraints: const BoxConstraints(),
-                  suffixIcon: Padding(
-                    padding: const EdgeInsets.all(6),
-                    child: SquareIconButton(
-                      tooltip: '发送',
-                      icon: Icons.arrow_upward,
-                      size: 28,
-                      iconSize: 16,
-                      background: AppTheme.accent,
-                      foreground: AppTheme.onAccent,
-                      onPressed: () => unawaited(_sendMessage()),
-                    ),
-                  ),
-                  suffixIconConstraints: const BoxConstraints(),
-                ),
-                maxLines: 1,
-                textInputAction: TextInputAction.send,
-                onSubmitted: (_) => unawaited(_sendMessage()),
-              ),
-            ),
+            onPressed: () => unawaited(_busy.of('burn').run(_toggleBurn)),
           ),
         ],
       ),
@@ -1109,67 +1156,78 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
       );
     }
-    final file = message.file;
-    if (file != null) {
-          final path = _localPaths[message.id];
-          final missing = _pathMissing(path);
-          final download = _files.downloadState(message.id);
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: ChatBubble(
-              isSent: message.isSent,
-              status: message.status,
-              burn: message.burn,
-              child: FileMessageBody(
-                name: file.safeName,
-                size: file.size,
-                isSent: message.isSent,
-                isDirect: file.isDirect,
-                localPath: path,
-                localMissing: missing,
-                downloadDone: download?.done,
-                downloadTotal: download?.total,
-                downloadError: download?.error,
-                onDownload:
-                    message.isSent ||
-                        path != null ||
-                        download != null ||
-                        file.isDirect
-                    ? null
-                    : () => unawaited(_download(message)),
-                onCancelDownload: download != null && !download.failed
-                    ? () => _files.cancel(download.id)
-                    : null,
-                onRetry: download != null && download.failed
-                    ? () => unawaited(_download(message))
-                    : null,
-                onDismiss: download != null && download.failed
-                    ? () => _files.cancel(download.id)
-                    : null,
-                onReveal: path != null && !missing
-                    ? () => unawaited(_reveal(path))
-                    : null,
-                onCopyImage: path != null
-                    ? () => unawaited(_copyImage(path))
-                    : null,
-                onSaveImage: path != null
-                    ? () => unawaited(_saveImage(path, file.safeName))
-                    : null,
-                onOpen: path != null && !missing
-                    ? () => unawaited(_openFile(path))
-                    : null,
-              ),
-            ),
-          );
-        }
-        return Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: ChatBubble(
-            text: message.text ?? '（这条消息无法解密）',
+    if (message.file != null) return _buildFileItem(message);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: ChatBubble(
+        text: message.text ?? '（这条消息无法解密）',
+        isSent: message.isSent,
+        status: message.status,
+        burn: message.burn,
+      ),
+    );
+  }
+
+  Widget _buildFileItem(ChatMessage message) {
+    final file = message.file!;
+    final path = _localPaths[message.id];
+    final missing = path != null && (_missing[path] ?? false);
+    final download = _files.downloadState(message.id);
+    final busy = _busy.of(message.id);
+    // 点了要调系统接口的都走这里：立刻显示进行中，没结束再点无效
+    VoidCallback run(Future<void> Function() action) =>
+        () => unawaited(busy.run(action, system: true));
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: ChatBubble(
+        isSent: message.isSent,
+        status: message.status,
+        burn: message.burn,
+        child: ListenableBuilder(
+          listenable: busy,
+          builder: (context, _) => FileMessageBody(
+            name: file.safeName,
+            size: file.size,
             isSent: message.isSent,
-            status: message.status,
-            burn: message.burn,
+            isDirect: file.isDirect,
+            localPath: path,
+            localMissing: missing,
+            downloadProgress: download?.progress,
+            downloadTotal: download?.total,
+            downloadError: download?.error,
+            busy: busy.showing,
+            onDownload:
+                message.isSent ||
+                    path != null ||
+                    download != null ||
+                    file.isDirect
+                ? null
+                : run(() => _download(message)),
+            onCancelDownload: download != null && !download.failed
+                ? () => _files.cancel(download.id)
+                : null,
+            onRetry: download != null && download.failed
+                ? run(() => _download(message))
+                : null,
+            onDismiss: download != null && download.failed
+                ? () => _files.cancel(download.id)
+                : null,
+            onReveal: path != null && !missing
+                ? run(() => _reveal(path))
+                : null,
+            onViewImage: path == null
+                ? null
+                : (rect, token) => _viewImage(message.id, rect, token),
+            onCopyImage: path != null ? run(() => _copyImage(path)) : null,
+            onSaveImage: path != null
+                ? run(() => _saveImage(path, file.safeName))
+                : null,
+            onOpen: path != null && !missing
+                ? run(() => _openFile(path))
+                : null,
           ),
-        );
+        ),
+      ),
+    );
   }
 }

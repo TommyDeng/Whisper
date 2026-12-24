@@ -8,6 +8,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import 'app_theme.dart';
+import 'busy_action.dart';
+import 'image_viewer.dart' show hiddenThumb;
 
 export '../files/image_file.dart' show isImageFileName, isVideoFileName;
 
@@ -50,7 +52,7 @@ Future<Uint8List> imageBytesAsPng(Uint8List bytes) async {
   }
 }
 
-/// 图片右键菜单和大图下方按钮的文字。
+/// 图片右键菜单和大图工具栏的文字。
 const String kCopyImageLabel = '复制图片';
 const String kSaveImageLabel = '另存为…';
 
@@ -89,79 +91,120 @@ Future<void> showTermMenuAt(
   chosen?.call();
 }
 
-/// 点击缩略图后放大查看；点图片关闭。图片下方可以复制或另存。
-void showChatImagePreview(
-  BuildContext context,
-  String path, {
-  VoidCallback? onCopy,
-  VoidCallback? onSave,
-}) {
-  showTermDialog<void>(
-    context: context,
-    builder: (context) => Dialog(
-      insetPadding: const EdgeInsets.all(24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Flexible(
-            child: GestureDetector(
-              onTap: () => Navigator.of(context).pop(),
-              onSecondaryTapUp: (details) => showChatImageMenu(
-                context,
-                details.globalPosition,
-                onCopy: onCopy,
-                onSave: onSave,
-              ),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(
-                  maxWidth: 720,
-                  maxHeight: 640,
-                ),
-                child: InteractiveViewer(
-                  child: Image.file(
-                    File(path),
-                    fit: BoxFit.contain,
-                    errorBuilder: (context, error, stack) => const Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Text('无法打开这张图片'),
-                    ),
+/// 聊天气泡里图片的最大显示尺寸（逻辑像素）。
+const double kThumbWidth = 280;
+const double kThumbHeight = 320;
+
+/// 按气泡大小解码的图：原图解出来一张就能占几十到上百 MB 内存。
+/// 看大图时先拿它占位，和气泡用的是同一份缓存。
+ImageProvider chatThumbProvider(String path, double pixelRatio) => ResizeImage(
+  FileImage(File(path)),
+  width: (kThumbWidth * pixelRatio).ceil(),
+  height: (kThumbHeight * pixelRatio).ceil(),
+  policy: ResizeImagePolicy.fit,
+);
+
+/// 点开缩略图：[rect] 是它此刻在窗口里的位置，[token] 是它自己（见 [hiddenThumb]）。
+typedef OpenChatImage = void Function(Rect rect, Object token);
+
+/// 气泡里的缩略图。点一下（或回车）看大图，右键复制、另存。
+class ChatImageThumb extends StatefulWidget {
+  const ChatImageThumb({
+    super.key,
+    required this.path,
+    required this.name,
+    required this.textColor,
+    this.busy = false,
+    this.onOpen,
+    this.onCopy,
+    this.onSave,
+  });
+
+  final String path;
+  final String name;
+
+  /// 图片显示不出来时说明文字的颜色。
+  final Color textColor;
+
+  /// 正在复制或另存。
+  final bool busy;
+  final OpenChatImage? onOpen;
+  final VoidCallback? onCopy;
+  final VoidCallback? onSave;
+
+  @override
+  State<ChatImageThumb> createState() => _ChatImageThumbState();
+}
+
+class _ChatImageThumbState extends State<ChatImageThumb> {
+  final _imageKey = GlobalKey();
+
+  void _open() {
+    final box = _imageKey.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return;
+    final rect = MatrixUtils.transformRect(
+      box.getTransformTo(null),
+      Offset.zero & box.size,
+    );
+    widget.onOpen?.call(rect, this);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Pressable(
+      onPressed: widget.onOpen == null ? null : _open,
+      onSecondaryTapUp: (details) => showChatImageMenu(
+        context,
+        details.globalPosition,
+        onCopy: widget.onCopy,
+        onSave: widget.onSave,
+      ),
+      builder: (context, states) => ValueListenableBuilder<Object?>(
+        valueListenable: hiddenThumb,
+        builder: (context, hidden, child) =>
+            Opacity(opacity: identical(hidden, this) ? 0 : 1, child: child),
+        child: Container(
+          foregroundDecoration: BoxDecoration(
+            borderRadius: AppTheme.corners,
+            border: states.contains(WidgetState.focused)
+                ? Border.all(color: AppTheme.accent, width: 2)
+                : null,
+          ),
+          constraints: const BoxConstraints(
+            maxWidth: kThumbWidth,
+            maxHeight: kThumbHeight,
+          ),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              ClipRRect(
+                key: _imageKey,
+                borderRadius: AppTheme.corners,
+                child: Image(
+                  image: chatThumbProvider(
+                    widget.path,
+                    MediaQuery.devicePixelRatioOf(context),
+                  ),
+                  fit: BoxFit.contain,
+                  errorBuilder: (context, error, stack) => Text(
+                    '无法显示图片：${widget.name}',
+                    style: TextStyle(color: widget.textColor, fontSize: 14),
                   ),
                 ),
               ),
-            ),
+              if (widget.busy)
+                Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: const BoxDecoration(
+                    color: AppTheme.scrim,
+                    shape: BoxShape.circle,
+                  ),
+                  child: const BusySpinner(size: 18, color: AppTheme.text),
+                ),
+            ],
           ),
-          const Padding(
-            padding: EdgeInsets.only(top: 10),
-            child: Text(
-              '滚轮缩放 · 拖动平移 · 点图片或按 Esc 关闭',
-              style: TextStyle(color: AppTheme.text3, fontSize: 11.5),
-            ),
-          ),
-          if (onCopy != null || onSave != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (onCopy != null)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 10),
-                      child: TextButton(
-                        style: AppTheme.secondaryButton,
-                        onPressed: onCopy,
-                        child: const Text(kCopyImageLabel),
-                      ),
-                    ),
-                  if (onSave != null)
-                    TextButton(
-                      onPressed: onSave,
-                      child: const Text(kSaveImageLabel),
-                    ),
-                ],
-              ),
-            ),
-        ],
+        ),
       ),
-    ),
-  );
+    );
+  }
 }

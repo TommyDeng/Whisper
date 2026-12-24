@@ -9,14 +9,14 @@
 | 条件 | 路径 |
 | --- | --- |
 | 对方在线，且 0 ≤ size ≤ `FileCipher.maxDirectFileBytes`（100 GiB） | WebRTC 数据通道直传 |
-| 对方离线或直连失败（`offline` / `no-direct`），且 size ≤ 100 MiB | 弹窗确认后走 R2 中转 |
+| 对方离线或直连失败（`offline` / `no-direct`），且 size ≤ 100 MiB | 弹窗确认后走 R2 中转；同一批文件只问一次 |
 | 对方离线或直连失败，且 size > 100 MiB | 拒绝，不能中转 |
 | size > 100 GiB | 拒绝，失败原因 `too-large-direct` |
 
 - 直传时双方必须同时在线。对方不在线、或自己没连上中继：失败原因 `offline`；若不超过 100 MiB，界面再询问是否改走中转。
 - **文件数据永不经 TURN 传输**。PeerConnection 只配置 STUN，不加入 TURN 服务器，也不使用 `iceTransportPolicy: relay`。桌面端插件的所有连接共用一份配置，新配置只覆盖写到的项，所以文件的配置要把 8 个服务器位置全部写满（空地址会被跳过）并写明 `iceTransportPolicy: all`，否则上次通话的 TURN 会混进来。连接建立后检查选中的 ICE 候选对：任一侧是 `relay` 则立即结束，失败原因 `no-direct`，已发出的数据通道消息视为无效。传输中若路径变成 relay，同样以 `no-direct` 结束，绝不把剩余数据改走 TURN；不超过 100 MiB 时由界面询问是否改走 R2。
 - 局域网、ZeroTier、公网 P2P（srflx/prflx）都算直连，可以使用。路径未知时只要不是 relay 也允许（避免误杀）。
-- 同一时刻全局只进行一次直传（呼出或来传）。已有直传时再收到对方的直传 offer，回 `end(busy)`，当前传输不受影响；自己再发一个文件则以 `busy` 失败。经用户确认后的 R2 中转不受此限制，也可与直传同时进行。直传与语音通话互不影响（各自一条 PeerConnection）。
+- 同一时刻全局只进行一次直传（呼出或来传）。已有直传时再收到对方的直传 offer，回 `end(busy)`，当前传输不受影响；`FileDirectService.send` 这一层再发一个文件以 `busy` 失败，但界面都经发送队列（`lib/files/file_send_queue.dart`），用户看到的是“排队中”。对方回 `busy` 时，队列隔 2 秒起、逐次加倍、最多一分钟地自动再试，试满 12 次才算失败。经用户确认后的 R2 中转不受此限制，也可与直传同时进行。直传与语音通话互不影响（各自一条 PeerConnection）。
 
 ## 信令
 

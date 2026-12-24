@@ -4,10 +4,13 @@ library;
 import 'dart:io';
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
+import '../files/file_cipher.dart' show FileCipher;
 import 'app_theme.dart';
+import 'busy_action.dart';
 import 'chat_images.dart';
 
 /// 下载前和下载失败时展示的说明。
@@ -66,7 +69,8 @@ String _oneDecimal(double value) =>
 ///
 /// 正式环境用 [DesktopFileLocationPicker]（系统对话框）；测试里换成假的。
 abstract class FileLocationPicker {
-  Future<String?> pickSource();
+  /// 可以一次选多个；取消返回空表。
+  Future<List<String>> pickSources();
 
   /// [suggestedName] 必须是对方文件消息的 safeName，不能用对方给的原始文件名。
   Future<String?> pickSavePath({required String suggestedName});
@@ -76,12 +80,10 @@ class DesktopFileLocationPicker implements FileLocationPicker {
   const DesktopFileLocationPicker();
 
   @override
-  Future<String?> pickSource() async {
-    final file = await openFile();
-    final path = file?.path;
-    if (path == null || path.isEmpty) return null;
-    return path;
-  }
+  Future<List<String>> pickSources() async => [
+    for (final file in await openFiles())
+      if (file.path.isNotEmpty) file.path,
+  ];
 
   @override
   Future<String?> pickSavePath({required String suggestedName}) async {
@@ -113,7 +115,9 @@ Future<bool> confirmOverwrite(BuildContext context, String name) async {
       width: 400,
       content: Text('“$name”已经存在，要覆盖吗？'),
       actions: [
+        // 覆盖不能恢复，直接按回车是取消
         TextButton(
+          autofocus: true,
           onPressed: () => Navigator.of(context).pop(false),
           child: const Text('取消'),
         ),
@@ -136,37 +140,100 @@ const String kRelayConfirmSend = '确认发送';
 /// 无法中转时的标题。
 const String kRelayUnavailableTitle = '无法发送';
 
+String _relayReason(String reason) =>
+    reason == 'no-direct' ? '当前没有点对点直连' : '对方现在不在线';
+
 /// 请用户确认后再走中转的说明。[reason] 为 `offline` 或 `no-direct`。
-String relayConfirmBody({required String reason, required int size}) {
-  final why = reason == 'no-direct' ? '当前没有点对点直连' : '对方现在不在线';
-  return '$why。文件会先加密，再上传到服务器，最多保留 7 天，对方下载后删除。大小 ${formatFileSize(size)}（中转上限 100 MB）。确认发送吗？';
+///
+/// [size] 是能中转的 [count] 个文件一共多大；[skipped] 是另外几个超过上限的。
+String relayConfirmBody({
+  required String reason,
+  required int size,
+  int count = 1,
+  int skipped = 0,
+}) {
+  final why = _relayReason(reason);
+  final what = count == 1 ? '文件' : '$count 个文件';
+  final total = count == 1
+      ? '大小 ${formatFileSize(size)}（中转上限 100 MB）'
+      : '一共 ${formatFileSize(size)}（中转上限每个 100 MB）';
+  final rest = skipped == 0 ? '' : '另有 $skipped 个超过上限，不能经过服务器发送，会留在输入框上方。';
+  return '$why。$what会先加密，再上传到服务器，最多保留 7 天，对方下载后删除。$total。$rest确认发送吗？';
 }
 
-/// 不能走中转时的说明（超过 100 MiB）。
-String relayUnavailableBody({required String reason, required int size}) {
-  final why = reason == 'no-direct' ? '当前没有点对点直连' : '对方现在不在线';
-  return '$why，且文件大小 ${formatFileSize(size)}，超过 100 MB 的中转上限，不能经过服务器发送。请在双方在线且可直连时再试。';
+/// 不能走中转时的说明（每个都超过 100 MiB）。[size] 是一共多大。
+String relayUnavailableBody({
+  required String reason,
+  required int size,
+  int count = 1,
+}) {
+  final why = _relayReason(reason);
+  final what = count == 1
+      ? '文件大小 ${formatFileSize(size)}，超过'
+      : '这 $count 个文件都超过';
+  return '$why，且$what 100 MB 的中转上限，不能经过服务器发送。请在双方在线且可直连时再试。';
 }
 
-/// 询问是否经服务器中转发送。用户取消或关掉对话框返回 false。
+/// 这么大的文件能不能经服务器中转。
+bool canRelay(int size) => size <= FileCipher.maxFileBytes;
+
+/// 一批文件（[sizes]）直传不了，问用户要不要经服务器中转，只问一次。
+///
+/// 用户同意返回 true：这时只能发 [canRelay] 的那些。用户取消、关掉对话框，
+/// 或一个都不能中转（只给说明）时返回 false。
 Future<bool> confirmRelaySend(
   BuildContext context, {
   required String reason,
-  required int size,
+  required List<int> sizes,
 }) async {
+  final fits = sizes.where(canRelay).toList();
+  int sum(List<int> values) => values.fold(0, (total, size) => total + size);
+  if (fits.isEmpty) {
+    await showTermDialog<void>(
+      context: context,
+      builder: (context) => TermDialog(
+        title: kRelayUnavailableTitle,
+        tag: 'CONFIRM_',
+        width: 400,
+        content: Text(
+          relayUnavailableBody(
+            reason: reason,
+            size: sum(sizes),
+            count: sizes.length,
+          ),
+        ),
+        actions: [
+          FilledButton(
+            autofocus: true,
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
+    return false;
+  }
   final result = await showTermDialog<bool>(
     context: context,
     builder: (context) => TermDialog(
       title: kRelayConfirmTitle,
       tag: 'CONFIRM_',
       width: 400,
-      content: Text(relayConfirmBody(reason: reason, size: size)),
+      content: Text(
+        relayConfirmBody(
+          reason: reason,
+          size: sum(fits),
+          count: fits.length,
+          skipped: sizes.length - fits.length,
+        ),
+      ),
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(false),
           child: const Text('取消'),
         ),
         FilledButton(
+          autofocus: true,
           onPressed: () => Navigator.of(context).pop(true),
           child: const Text(kRelayConfirmSend),
         ),
@@ -176,27 +243,62 @@ Future<bool> confirmRelaySend(
   return result ?? false;
 }
 
-/// 说明无法经服务器中转。
-Future<void> showRelayUnavailable(
-  BuildContext context, {
-  required String reason,
-  required int size,
-}) {
-  return showTermDialog<void>(
-    context: context,
-    builder: (context) => TermDialog(
-      title: kRelayUnavailableTitle,
-      tag: 'CONFIRM_',
-      width: 400,
-      content: Text(relayUnavailableBody(reason: reason, size: size)),
-      actions: [
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('知道了'),
+/// 还没开始传的文件：一行字加一个取消。
+class FileQueuedTile extends StatelessWidget {
+  const FileQueuedTile({
+    super.key,
+    required this.name,
+    required this.onCancel,
+    this.needsConfirm = false,
+    this.waitingForPeer = false,
+  });
+
+  final String name;
+  final VoidCallback onCancel;
+
+  /// 直传走不通，等用户决定要不要中转。
+  final bool needsConfirm;
+
+  /// 对方正在传别的文件，会自动再试。
+  final bool waitingForPeer;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = needsConfirm
+        ? '等你确认'
+        : waitingForPeer
+        ? '对方正在传别的文件，稍后自动再试'
+        : '排队中';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 6, 20, 0),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 2, 10, 2),
+        decoration: BoxDecoration(
+          color: AppTheme.field,
+          borderRadius: AppTheme.corners,
+          border: Border.all(color: AppTheme.divider),
         ),
-      ],
-    ),
-  );
+        child: Row(
+          children: [
+            const Icon(Icons.schedule, size: 16, color: AppTheme.text2),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '$label · $name',
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: AppTheme.text2, fontSize: 13),
+              ),
+            ),
+            TextButton(
+              onPressed: onCancel,
+              style: _compact(AppTheme.plainButton),
+              child: const Text('取消'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 /// 还没有变成消息的上传（进行中或失败），画在输入栏上方。
@@ -204,7 +306,7 @@ class FileUploadTile extends StatelessWidget {
   const FileUploadTile({
     super.key,
     required this.name,
-    required this.done,
+    required this.progress,
     required this.total,
     this.error,
     this.isDirect = false,
@@ -212,7 +314,9 @@ class FileUploadTile extends StatelessWidget {
   });
 
   final String name;
-  final int done;
+
+  /// 已传的字节数；变化时只重画进度条。
+  final ValueListenable<int> progress;
   final int total;
   final String? error;
   final bool isDirect;
@@ -281,7 +385,7 @@ class FileUploadTile extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.only(right: 8, top: 4, bottom: 4),
                   child: _ProgressLine(
-                    done: done,
+                    progress: progress,
                     total: total,
                     color: AppTheme.accent,
                   ),
@@ -295,10 +399,6 @@ class FileUploadTile extends StatelessWidget {
   }
 }
 
-/// 聊天气泡里图片的最大显示尺寸（逻辑像素）。
-const double _imageWidth = 280;
-const double _imageHeight = 320;
-
 /// 文件消息气泡的正文（外层对齐和发送状态由 [ChatBubble] 负责）。
 class FileMessageBody extends StatelessWidget {
   const FileMessageBody({
@@ -309,7 +409,7 @@ class FileMessageBody extends StatelessWidget {
     this.isDirect = false,
     this.localPath,
     this.localMissing = false,
-    this.downloadDone,
+    this.downloadProgress,
     this.downloadTotal,
     this.downloadError,
     this.onDownload,
@@ -317,6 +417,8 @@ class FileMessageBody extends StatelessWidget {
     this.onRetry,
     this.onDismiss,
     this.onReveal,
+    this.busy = false,
+    this.onViewImage,
     this.onCopyImage,
     this.onSaveImage,
     this.onOpen,
@@ -328,7 +430,7 @@ class FileMessageBody extends StatelessWidget {
   final bool isDirect;
   final String? localPath;
   final bool localMissing;
-  final int? downloadDone;
+  final ValueListenable<int>? downloadProgress;
   final int? downloadTotal;
   final String? downloadError;
   final VoidCallback? onDownload;
@@ -337,7 +439,13 @@ class FileMessageBody extends StatelessWidget {
   final VoidCallback? onDismiss;
   final VoidCallback? onReveal;
 
-  /// 仅图片：复制到剪贴板、另存到别处。右键菜单和大图界面里用。
+  /// 这条消息上点的操作还没结束：按钮（或图片）画成进行中。
+  final bool busy;
+
+  /// 仅图片：点开看大图。
+  final OpenChatImage? onViewImage;
+
+  /// 仅图片：复制到剪贴板、另存到别处，在右键菜单里。
   final VoidCallback? onCopyImage;
   final VoidCallback? onSaveImage;
 
@@ -357,43 +465,14 @@ class FileMessageBody extends StatelessWidget {
 
     // 已经在本机的图片只显示图片本身，不再带文件名、大小和「已保存」。
     if (showImage) {
-      final pixelRatio = MediaQuery.devicePixelRatioOf(context);
-      return GestureDetector(
-        onTap: () => showChatImagePreview(
-          context,
-          localPath!,
-          onCopy: onCopyImage,
-          onSave: onSaveImage,
-        ),
-        onSecondaryTapUp: (details) => showChatImageMenu(
-          context,
-          details.globalPosition,
-          onCopy: onCopyImage,
-          onSave: onSaveImage,
-        ),
-        child: ClipRRect(
-          borderRadius: AppTheme.corners,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(
-              maxWidth: _imageWidth,
-              maxHeight: _imageHeight,
-            ),
-            child: Image(
-              // 按气泡大小解码：原图解出来一张就能占几十到上百 MB 内存
-              image: ResizeImage(
-                FileImage(File(localPath!)),
-                width: (_imageWidth * pixelRatio).ceil(),
-                height: (_imageHeight * pixelRatio).ceil(),
-                policy: ResizeImagePolicy.fit,
-              ),
-              fit: BoxFit.contain,
-              errorBuilder: (context, error, stack) => Text(
-                '无法显示图片：$name',
-                style: TextStyle(color: fg, fontSize: 14),
-              ),
-            ),
-          ),
-        ),
+      return ChatImageThumb(
+        path: localPath!,
+        name: name,
+        textColor: fg,
+        busy: busy,
+        onOpen: onViewImage,
+        onCopy: onCopyImage,
+        onSave: onSaveImage,
       );
     }
 
@@ -404,6 +483,7 @@ class FileMessageBody extends StatelessWidget {
         size: size,
         onPlay: onOpen!,
         onReveal: onReveal,
+        busy: busy,
       );
     }
 
@@ -454,7 +534,7 @@ class FileMessageBody extends StatelessWidget {
         if (downloading) ...[
           const SizedBox(height: 8),
           _ProgressLine(
-            done: downloadDone ?? 0,
+            progress: downloadProgress ?? const AlwaysStoppedAnimation(0),
             total: downloadTotal!,
             color: AppTheme.accent,
           ),
@@ -488,7 +568,7 @@ class FileMessageBody extends StatelessWidget {
                   child: TextButton(
                     onPressed: onRetry,
                     style: _compact(AppTheme.secondaryButton),
-                    child: const Text('重试'),
+                    child: BusyLabel('重试', busy: busy),
                   ),
                 ),
               if (onDismiss != null)
@@ -513,7 +593,7 @@ class FileMessageBody extends StatelessWidget {
                 TextButton(
                   onPressed: onReveal,
                   style: _compact(AppTheme.secondaryButton),
-                  child: const Text('打开所在位置'),
+                  child: BusyLabel('打开所在位置', busy: busy),
                 ),
               ],
             ],
@@ -538,7 +618,7 @@ class FileMessageBody extends StatelessWidget {
             child: TextButton(
               onPressed: onDownload,
               style: _compact(AppTheme.primaryButton),
-              child: const Text('下载'),
+              child: BusyLabel('下载', busy: busy),
             ),
           ),
         ],
@@ -557,12 +637,16 @@ class VideoMessageCard extends StatelessWidget {
     required this.size,
     required this.onPlay,
     this.onReveal,
+    this.busy = false,
   });
 
   final String name;
   final int size;
   final VoidCallback onPlay;
   final VoidCallback? onReveal;
+
+  /// 正在叫系统播放器打开。
+  final bool busy;
 
   static const double width = 280;
 
@@ -619,13 +703,22 @@ class VideoMessageCard extends StatelessWidget {
                               border: Border.all(color: AppTheme.accent),
                               boxShadow: active ? AppTheme.glow : null,
                             ),
-                            child: Icon(
-                              Icons.play_arrow_rounded,
-                              size: 30,
-                              color: active
-                                  ? AppTheme.onAccent
-                                  : AppTheme.accent,
-                            ),
+                            child: busy
+                                ? Center(
+                                    child: BusySpinner(
+                                      size: 20,
+                                      color: active
+                                          ? AppTheme.onAccent
+                                          : AppTheme.accent,
+                                    ),
+                                  )
+                                : Icon(
+                                    Icons.play_arrow_rounded,
+                                    size: 30,
+                                    color: active
+                                        ? AppTheme.onAccent
+                                        : AppTheme.accent,
+                                  ),
                           ),
                         ),
                       ],
@@ -675,10 +768,11 @@ class FileIncomingTile extends StatelessWidget {
     super.key,
     required this.name,
     required this.size,
-    required this.done,
+    required this.progress,
     required this.total,
     this.error,
     this.needsAccept = false,
+    this.busy = false,
     this.onAccept,
     this.onDecline,
     this.onCancel,
@@ -686,10 +780,13 @@ class FileIncomingTile extends StatelessWidget {
 
   final String name;
   final int size;
-  final int done;
+  final ValueListenable<int> progress;
   final int total;
   final String? error;
   final bool needsAccept;
+
+  /// 点了「接受」，正在选保存位置。
+  final bool busy;
   final VoidCallback? onAccept;
   final VoidCallback? onDecline;
   final VoidCallback? onCancel;
@@ -742,7 +839,7 @@ class FileIncomingTile extends StatelessWidget {
                     TextButton(
                       onPressed: onAccept,
                       style: _compact(AppTheme.primaryButton),
-                      child: const Text('接受'),
+                      child: BusyLabel('接受', busy: busy),
                     ),
                   ] else
                     TextButton(
@@ -772,7 +869,7 @@ class FileIncomingTile extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.only(right: 8, top: 4, bottom: 4),
                   child: _ProgressLine(
-                    done: done,
+                    progress: progress,
                     total: total,
                     color: AppTheme.accent,
                   ),
@@ -787,28 +884,35 @@ class FileIncomingTile extends StatelessWidget {
 
 class _ProgressLine extends StatelessWidget {
   const _ProgressLine({
-    required this.done,
+    required this.progress,
     required this.total,
     required this.color,
   });
 
-  final int done;
+  final ValueListenable<int> progress;
   final int total;
   final Color color;
 
   @override
   Widget build(BuildContext context) {
-    final value = total <= 0 ? 0.0 : (done / total).clamp(0.0, 1.0);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        GlowProgress(value: value, color: color),
-        const SizedBox(height: 5),
-        Text(
-          '${formatFileSize(done)} / ${formatFileSize(total)}',
-          style: AppTheme.mono(size: 11),
+    return RepaintBoundary(
+      child: ValueListenableBuilder<int>(
+        valueListenable: progress,
+        builder: (context, done, _) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            GlowProgress(
+              value: total <= 0 ? 0.0 : (done / total).clamp(0.0, 1.0),
+              color: color,
+            ),
+            const SizedBox(height: 5),
+            Text(
+              '${formatFileSize(done)} / ${formatFileSize(total)}',
+              style: AppTheme.mono(size: 11),
+            ),
+          ],
         ),
-      ],
+      ),
     );
   }
 }

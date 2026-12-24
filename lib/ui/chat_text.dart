@@ -96,7 +96,9 @@ Future<bool> openExternalLink(String url) async {
 }
 
 /// 右键菜单里的文字。
+const String kCutLabel = '剪切';
 const String kCopyLabel = '复制';
+const String kPasteLabel = '粘贴';
 const String kSelectAllLabel = '全选';
 const String kOpenLinkLabel = '打开链接';
 const String kCopyLinkLabel = '复制链接';
@@ -267,7 +269,7 @@ class _MessageTextState extends State<MessageText> {
   }
 }
 
-/// 终端风格的右键菜单：面板底、细描边，每项悬停变亮。
+/// 终端风格的右键菜单：面板底、细描边，每项悬停变亮；`onPressed` 为 null 的变暗、点不了。
 class TermContextMenu extends StatelessWidget {
   const TermContextMenu({super.key, required this.anchor, required this.items});
 
@@ -333,8 +335,10 @@ class _TermMenuItemState extends State<_TermMenuItem> {
 
   @override
   Widget build(BuildContext context) {
+    final enabled = widget.onPressed != null;
+    final active = enabled && _hovered;
     return MouseRegion(
-      cursor: SystemMouseCursors.click,
+      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
@@ -342,12 +346,16 @@ class _TermMenuItemState extends State<_TermMenuItem> {
         onTap: widget.onPressed,
         child: AnimatedContainer(
           duration: Motion.fast,
-          color: _hovered ? AppTheme.accentSoft : Colors.transparent,
+          color: active ? AppTheme.accentSoft : Colors.transparent,
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           child: Text(
             widget.label,
             style: TextStyle(
-              color: _hovered ? AppTheme.accent : AppTheme.text,
+              color: active
+                  ? AppTheme.accent
+                  : enabled
+                  ? AppTheme.text
+                  : AppTheme.text3,
               fontSize: 13.5,
             ),
           ),
