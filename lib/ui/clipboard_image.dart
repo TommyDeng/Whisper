@@ -1,14 +1,15 @@
-/// 从系统剪贴板取出图片，写成文件，再走现有的发文件路径；以及把聊天里的图片放进剪贴板。
+/// 从系统剪贴板粘贴到聊天里（文件、文字、图片）；以及把聊天里的图片放进剪贴板。
 library;
 
 import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:path_provider/path_provider.dart';
+import 'package:flutter/services.dart' show Clipboard;
 import 'package:super_clipboard/super_clipboard.dart';
 
 import 'chat_images.dart';
+import 'file_drop.dart' show readFilePath;
 
 /// 从剪贴板读到的图片字节和格式名（png / jpeg / …）。
 class ClipboardImageBytes {
@@ -54,12 +55,73 @@ Future<ClipboardImageBytes?> readClipboardImageBytes() async {
   return null;
 }
 
-/// 有图片就写成临时文件，没有则返回 null。
-Future<File?> saveClipboardImage({Directory? directory}) async {
-  final image = await readClipboardImageBytes();
-  if (image == null) return null;
-  final dir = directory ?? await getTemporaryDirectory();
-  return writeClipboardImageToTemp(image: image, directory: dir);
+/// 粘贴得到的东西。
+sealed class PastedContent {
+  const PastedContent();
+}
+
+class PastedFiles extends PastedContent {
+  const PastedFiles(this.paths);
+  final List<String> paths;
+}
+
+class PastedText extends PastedContent {
+  const PastedText(this.text);
+  final String text;
+}
+
+class PastedImage extends PastedContent {
+  const PastedImage(this.image);
+  final ClipboardImageBytes image;
+}
+
+/// 剪贴板里的三类内容；测试时替换。
+class PasteSource {
+  const PasteSource();
+
+  /// 在文件管理器里复制的文件。
+  Future<List<String>> files() async {
+    final reader = await SystemClipboard.instance?.read();
+    if (reader == null) return const [];
+    final paths = await Future.wait([
+      for (final item in reader.items)
+        if (item.canProvide(Formats.fileUri)) readFilePath(item),
+    ]);
+    return [...paths.nonNulls];
+  }
+
+  Future<String?> text() async =>
+      (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+
+  Future<ClipboardImageBytes?> image() => readClipboardImageBytes();
+}
+
+/// 按 文件 → 文字 → 图片 的先后取第一样有的。
+///
+/// 从 Excel 复制的内容同时带文字和图片，要的是文字，所以文字排在图片前面。
+/// 某一类读不出来就看下一类。读图片可能要等一会儿，读之前先调 [beforeImage]。
+Future<PastedContent?> readPaste(
+  PasteSource source, {
+  void Function()? beforeImage,
+}) async {
+  Future<T?> attempt<T>(Future<T?> Function() read) async {
+    try {
+      return await read();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  final files = await attempt<List<String>>(source.files);
+  if (files != null && files.isNotEmpty) return PastedFiles(files);
+  final text = await attempt(source.text);
+  if (text != null && text.isNotEmpty) {
+    // Windows 剪贴板里的换行是 \r\n
+    return PastedText(text.replaceAll('\r\n', '\n').replaceAll('\r', '\n'));
+  }
+  beforeImage?.call();
+  final image = await attempt(source.image);
+  return image == null ? null : PastedImage(image);
 }
 
 Future<Uint8List?> _readFile(ClipboardReader reader, FileFormat format) {

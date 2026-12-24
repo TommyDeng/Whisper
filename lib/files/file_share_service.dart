@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:path/path.dart' as p;
 
 import '../contact/contact.dart';
@@ -12,6 +13,8 @@ import 'file_offer.dart';
 import 'file_direct_service.dart';
 import 'file_relay_api.dart';
 import 'file_relay_transfer.dart';
+import 'file_send_plan.dart';
+import 'file_send_queue.dart';
 import 'image_file.dart';
 
 // 把“传文件”和“发文件消息”串起来，供界面使用。见 docs/file-relay.md 的“本地记录”。
@@ -26,7 +29,11 @@ class FileTransferState {
     required this.isUpload,
     this.isDirect = false,
     this.needsAccept = false,
-  });
+    ValueListenable<int>? progress,
+    this._error,
+  }) {
+    this.progress = progress ?? _progress;
+  }
 
   /// 上传：本地生成的临时 ID；下载或来传：文件消息 ID / 直传 xferId。
   final String id;
@@ -42,14 +49,15 @@ class FileTransferState {
 
   /// 明文字节数。
   final int total;
-  int _done = 0;
+  final _progress = ValueNotifier<int>(0);
+
+  /// 已传的明文字节数。进度只在这里通知，不发 [FileShareService.updates]：
+  /// 只有画进度的那张卡片需要跟着重画。
+  late final ValueListenable<int> progress;
   String? _error;
   final CancelToken _cancel = CancelToken();
 
-  /// 距上次因进度通知界面过了多久。
-  final Stopwatch _sinceNotified = Stopwatch();
-
-  int get done => _done;
+  int get done => progress.value;
 
   /// 失败原因（[FileTransferException.code]，或 `failed`）；进行中为 null。
   String? get error => _error;
@@ -65,6 +73,8 @@ class FileShareService {
     this.imageDirectory,
     this.autoImageMaxBytes = kAutoImageMaxBytes,
   }) {
+    // 对方上线、直传通道空出来时，接着发排队的文件
+    _subs.add(messaging.updates.listen((_) => queue.pump()));
     if (direct != null) {
       _subs.add(direct!.updates.listen(_onDirectUpdate));
       _subs.add(messaging.updates.listen(_bindPendingPaths));
@@ -86,6 +96,14 @@ class FileShareService {
   /// 不超过这个大小的图片才自动接收。
   final int autoImageMaxBytes;
 
+  /// 排队等着发的文件。
+  late final FileSendQueue queue = FileSendQueue(
+    send: _sendQueued,
+    directBusy: () => direct?.busy ?? false,
+    peerOnline: messaging.peerOnline,
+    onChanged: _notify,
+  );
+
   final _autoAccepted = <String>{}; // 已经自动接受过的来传 id
   var _imageSeq = 0;
 
@@ -96,7 +114,8 @@ class FileShareService {
   final _announcedIncoming = <String, Set<String>>{}; // sessionId → 已提示过的来传 id
   final _subs = <StreamSubscription<dynamic>>[];
 
-  /// 某个会话的传输有变化（开始、进度、结束）时发出它的 sessionId。
+  /// 某个会话的传输有变化（排队、开始、结束、失败）时发出它的 sessionId。
+  /// 进度变化不发，看 [FileTransferState.progress]。
   Stream<String> get updates => _updates.stream;
 
   /// 新的直传来传出现（尚待用户接受）时发出它的 sessionId，每个 id 只发一次。
@@ -123,9 +142,9 @@ class FileShareService {
           isUpload: false,
           isDirect: true,
           needsAccept: item.needsAccept,
-        )
-        .._done = item.done
-        .._error = item.error,
+          progress: item.progress,
+          error: item.error,
+        ),
   ];
 
   /// 一个会话里各条文件消息对应的本地文件：发出的是源文件，收到的是保存位置。
@@ -134,17 +153,40 @@ class FileShareService {
 
   /// 经 WebRTC 数据通道把 [file] 发给 [contact]，成功后再发一条文件消息。
   /// 成功返回消息 ID；失败（原因在 [uploads] 的状态里）或被取消返回 null。
-  Future<String?> sendDirect(Contact contact, File file) =>
-      _send(contact, file, viaDirect: true);
+  Future<String?> sendDirect(Contact contact, File file) async =>
+      (await _send(contact, file, viaDirect: true)).msgId;
 
   /// 把 [file] 加密后传到中继，并给 [contact] 发一条文件消息。
   /// 调用方须已得到用户确认。成功返回消息 ID；失败或被取消返回 null。
-  Future<String?> sendViaRelay(Contact contact, File file) =>
-      _send(contact, file, viaDirect: false);
+  Future<String?> sendViaRelay(Contact contact, File file) async =>
+      (await _send(contact, file, viaDirect: false)).msgId;
 
-  Future<String?> _send(Contact contact, File file, {required bool viaDirect}) async {
+  /// 传队列里的一个文件，返回值的意思见 [FileSendQueue.send]。
+  Future<String?> _sendQueued(QueuedFile item) async {
+    final failed = (await _send(
+      item.contact,
+      item.file,
+      viaDirect: !item.viaRelay,
+      size: item.size,
+    )).failed;
+    final code = failed?.error;
+    if (failed == null || !failed.isDirect) return null;
+    if (!canFallbackToRelay(code) && !(code == 'busy' && item.canWaitForPeer)) {
+      return null; // 失败记录留给界面
+    }
+    _remove(failed);
+    return code;
+  }
+
+  /// 失败时返回留在 [uploads] 里的那条失败记录；取消时两项都是 null。
+  Future<({String? msgId, FileTransferState? failed})> _send(
+    Contact contact,
+    File file, {
+    required bool viaDirect,
+    int? size,
+  }) async {
     final sessionId = contact.sessionId;
-    final total = await _lengthOrZero(file);
+    final total = size ?? await _lengthOrZero(file);
     final state = FileTransferState._(
       id: MessageCodec.newMessageId(),
       sessionId: sessionId,
@@ -169,7 +211,7 @@ class FileShareService {
           contact: contact,
           file: file,
           cancel: state._cancel,
-          onProgress: (done, _) => _progress(state, done),
+          onProgress: (done, _) => state._progress.value = done,
         );
       } else {
         final auth = _authOf(contact);
@@ -177,7 +219,7 @@ class FileShareService {
           file,
           auth: auth,
           cancel: state._cancel,
-          onProgress: (done, _) => _progress(state, done),
+          onProgress: (done, _) => state._progress.value = done,
         );
       }
       final String msgId;
@@ -195,7 +237,7 @@ class FileShareService {
       await LocalDatabase.setFilePath(msgId, file.absolute.path);
       _uploads.remove(state.id);
       _notify(sessionId);
-      return msgId;
+      return (msgId: msgId, failed: null);
     } on TransferCancelled {
       _uploads.remove(state.id);
     } on FileTransferException catch (error) {
@@ -204,7 +246,7 @@ class FileShareService {
       state._error = 'failed';
     }
     _notify(sessionId);
-    return null;
+    return (msgId: null, failed: state.failed ? state : null);
   }
 
   /// 把文件消息 [message] 的文件下载到 [target]（之前中断过就续传）。
@@ -235,7 +277,7 @@ class FileShareService {
         target,
         auth: _authOf(contact),
         cancel: state._cancel,
-        onProgress: (done, _) => _progress(state, done),
+        onProgress: (done, _) => state._progress.value = done,
       );
       await LocalDatabase.setFilePath(message.id, saved.absolute.path);
       _remove(state);
@@ -271,8 +313,10 @@ class FileShareService {
   /// 拒绝一条待接受的大文件来传。
   void declineIncoming(String id) => direct?.decline(id);
 
-  /// 取消一次进行中的传输，或清掉一条失败记录。[id] 是 [FileTransferState.id]。
+  /// 取消一次排队中或进行中的传输，或清掉一条失败记录。
+  /// [id] 是 [FileTransferState.id] 或 [QueuedFile.id]。
   void cancel(String id) {
+    if (queue.cancel(id)) return;
     final state = _uploads[id] ?? _downloads[id];
     if (state != null) {
       state._cancel.cancel();
@@ -291,6 +335,7 @@ class FileShareService {
 
   /// 取消一个会话的全部传输（删除联系人时调用）。
   void cancelSession(String sessionId) {
+    queue.removeSession(sessionId);
     for (final state in [..._uploads.values, ..._downloads.values]) {
       if (state.sessionId == sessionId) _drop(state);
     }
@@ -299,10 +344,14 @@ class FileShareService {
   }
 
   /// 应用退出前调用，见 [FileDirectService.shutdown]。
-  Future<void> shutdown() async => direct?.shutdown();
+  Future<void> shutdown() async {
+    queue.stop();
+    await direct?.shutdown();
+  }
 
   /// 取消全部传输（清空全部数据时调用）。
   void reset() {
+    queue.clear();
     final all = [..._uploads.values, ..._downloads.values];
     all.forEach(_drop);
     direct?.reset();
@@ -312,6 +361,7 @@ class FileShareService {
   }
 
   Future<void> dispose() async {
+    queue.stop();
     reset();
     for (final sub in _subs) {
       await sub.cancel();
@@ -322,6 +372,7 @@ class FileShareService {
 
   void _onDirectUpdate(String sessionId) {
     _autoAcceptImages(sessionId);
+    queue.pump();
     _notify(sessionId);
     unawaited(_bindPendingPaths(sessionId));
     _announceIncoming(sessionId);
@@ -452,23 +503,6 @@ class FileShareService {
   void _remove(FileTransferState state) {
     final map = state.isUpload ? _uploads : _downloads;
     if (identical(map[state.id], state)) map.remove(state.id);
-  }
-
-  /// 直传快的时候一秒上百块，每次通知界面都会重画并读库，所以隔一会儿才通知一次。
-  static const _progressInterval = Duration(milliseconds: 100);
-
-  void _progress(FileTransferState state, int done) {
-    state._done = done;
-    final since = state._sinceNotified;
-    if (since.isRunning &&
-        since.elapsed < _progressInterval &&
-        done < state.total) {
-      return;
-    }
-    since
-      ..reset()
-      ..start();
-    _notify(state.sessionId);
   }
 
   void _notify(String sessionId) {

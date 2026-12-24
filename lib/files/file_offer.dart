@@ -64,17 +64,32 @@ class FileOffer {
   static String newFileId() =>
       _b64(List<int>.generate(32, (_) => _random.nextInt(256)));
 
-  /// 存盘用的文件名：只取最后一段路径，去掉控制字符和 Windows 不允许的字符。
+  /// 存盘和显示用的文件名：只取最后一段路径，去掉控制字符、Windows 不允许的字符，
+  /// 以及看不见的方向控制符（能把 `gpj.exe` 显示成 `exe.jpg`）；保留名前面加下划线。
   String get safeName => sanitizeName(name);
+
+  /// 方向控制符、零宽空格、行分隔符、BOM。组合表情用的零宽连接符（U+200D）保留。
+  static final _invisible = RegExp(
+    '[\\u061c\\u200b\\u200e\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff]',
+  );
+
+  /// Windows 的设备名：不管后面跟什么扩展名都打不开。
+  static final _reserved = RegExp(
+    r'^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9\u00b9\u00b2\u00b3])$',
+    caseSensitive: false,
+  );
 
   static String sanitizeName(String name) {
     final last = name.split(RegExp(r'[/\\]')).last;
     final cleaned = last
-        .replaceAll(RegExp(r'[\x00-\x1f\x7f<>:"|?*]'), '')
-        .replaceAll(RegExp(r'[. ]+$'), '')
+        .replaceAll(RegExp(r'[\x00-\x1f\x7f-\x9f<>:"|?*]'), '')
+        .replaceAll(_invisible, '')
+        .replaceAll(RegExp(r'[.\s]+$'), '')
         .trim();
-    if (cleaned.isEmpty || cleaned == '.' || cleaned == '..') return 'file';
-    return cleaned;
+    if (cleaned.isEmpty) return 'file';
+    // Windows 只看第一个点之前的部分，忽略末尾空格。
+    final stem = cleaned.split('.').first.trimRight();
+    return _reserved.hasMatch(stem) ? '_$cleaned' : cleaned;
   }
 
   String encode() => jsonEncode({

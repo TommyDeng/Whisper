@@ -191,7 +191,7 @@ class FileReceiver {
 
 在聊天界面里选文件发送、看进度、取消、下载和保存。双方在线时的直传见 `docs/file-direct.md`。
 
-选文件和选保存位置用 Flutter 官方的 `file_selector`（`pubspec.yaml` 里已有，无需新加依赖）。该包装系统对话框，支持 Linux 和 Windows 桌面：`openFile` 选一个要发送的文件，`getSaveLocation` 选保存位置。测试里不调用系统对话框，换成假的实现。
+选文件和选保存位置用 Flutter 官方的 `file_selector`（`pubspec.yaml` 里已有，无需新加依赖）。该包装系统对话框，支持 Linux 和 Windows 桌面：`openFiles` 选要发送的文件（可以多选，先放进输入框上方的附件栏），`getSaveLocation` 选保存位置。测试里不调用系统对话框，换成假的实现。
 
 ### 发送
 

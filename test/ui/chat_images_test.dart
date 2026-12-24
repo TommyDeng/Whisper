@@ -80,6 +80,35 @@ void main() {
     });
   });
 
+  group('粘贴的先后', () {
+    final image = ClipboardImageBytes(
+      bytes: Uint8List.fromList([1]),
+      format: 'png',
+    );
+
+    test('文件排在最前', () async {
+      final got = await readPaste(
+        _FakePaste(paths: ['/a.txt', '/b.txt'], string: 'a', picture: image),
+      );
+      expect((got as PastedFiles).paths, ['/a.txt', '/b.txt']);
+    });
+
+    test('Excel 同时带文字和图片：按文字', () async {
+      final got = await readPaste(
+        _FakePaste(string: '1\t2\r\n3\t4\r\n', picture: image),
+      );
+      expect((got as PastedText).text, '1\t2\n3\t4\n');
+    });
+
+    test('只有图片才当图片；读文件出错不影响后面；什么都没有是 null', () async {
+      expect(
+        await readPaste(_FakePaste(picture: image, filesFail: true)),
+        isA<PastedImage>(),
+      );
+      expect(await readPaste(_FakePaste(string: '')), isNull);
+    });
+  });
+
   group('关于版本文案', () {
     test('拼出版本号和构建号', () {
       expect(formatAppVersion('1.0.3', '4'), '1.0.3（4）');
@@ -87,4 +116,28 @@ void main() {
       expect(formatAppVersion('', ''), '未知版本');
     });
   });
+}
+
+class _FakePaste extends PasteSource {
+  const _FakePaste({
+    this.paths = const [],
+    this.string,
+    this.picture,
+    this.filesFail = false,
+  });
+
+  final List<String> paths;
+  final String? string;
+  final ClipboardImageBytes? picture;
+  final bool filesFail;
+
+  @override
+  Future<List<String>> files() async =>
+      filesFail ? throw StateError('读不出来') : paths;
+
+  @override
+  Future<String?> text() async => string;
+
+  @override
+  Future<ClipboardImageBytes?> image() async => picture;
 }

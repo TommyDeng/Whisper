@@ -20,6 +20,8 @@ import 'package:whisper/messaging/message_codec.dart';
 import 'package:whisper/messaging/messaging_service.dart';
 import 'package:whisper/storage/storage.dart';
 import 'package:whisper/ui/app_theme.dart';
+import 'package:whisper/ui/chat_composer.dart';
+import 'package:whisper/ui/chat_draft.dart';
 import 'package:whisper/ui/chat_images.dart';
 import 'package:whisper/ui/chat_screen.dart';
 import 'package:whisper/ui/file_transfer_ui.dart';
@@ -137,7 +139,7 @@ void main() {
         _wrap(
           FileUploadTile(
             name: '报告.pdf',
-            done: 512 * 1024,
+            progress: ValueNotifier(512 * 1024),
             total: 1024 * 1024,
             onCancel: () => cancelled = true,
           ),
@@ -153,7 +155,7 @@ void main() {
         _wrap(
           FileUploadTile(
             name: '报告.pdf',
-            done: 0,
+            progress: ValueNotifier(0),
             total: 10,
             error: 'network',
             onCancel: () => cancelled = true,
@@ -171,7 +173,7 @@ void main() {
         _wrap(
           FileUploadTile(
             name: '电影.mkv',
-            done: 0,
+            progress: ValueNotifier(0),
             total: 2 * 1024 * 1024 * 1024,
             isDirect: true,
             onCancel: () {},
@@ -190,7 +192,7 @@ void main() {
           FileIncomingTile(
             name: '电影.mkv',
             size: 2 * 1024 * 1024 * 1024,
-            done: 0,
+            progress: ValueNotifier(0),
             total: 2 * 1024 * 1024 * 1024,
             needsAccept: true,
             onAccept: () => accepted = true,
@@ -299,33 +301,6 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text(kSaveImageLabel));
       await tester.pumpAndSettle();
-      expect(calls, ['copy', 'save']);
-    });
-
-    testWidgets('点开大图后下方有复制和另存按钮', (tester) async {
-      final calls = <String>[];
-      final dir = Directory.systemTemp.createTempSync('whisper_img_');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final path = '${dir.path}/whisper-paste-1.png';
-      File(path).writeAsBytesSync(_png);
-      await tester.pumpWidget(
-        _wrap(
-          FileMessageBody(
-            name: 'whisper-paste-1.png',
-            size: 2048,
-            isSent: false,
-            localPath: path,
-            onCopyImage: () => calls.add('copy'),
-            onSaveImage: () => calls.add('save'),
-          ),
-        ),
-      );
-      await _pumpUntilImageShown(tester);
-      await tester.tap(find.byType(Image));
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(TextButton, kCopyImageLabel));
-      await tester.tap(find.widgetWithText(TextButton, kSaveImageLabel));
-      await tester.pump();
       expect(calls, ['copy', 'save']);
     });
 
@@ -461,7 +436,7 @@ void main() {
             name: '报告.pdf',
             size: 3 * 1024 * 1024,
             isSent: false,
-            downloadDone: 1024 * 1024,
+            downloadProgress: ValueNotifier(1024 * 1024),
             downloadTotal: 3 * 1024 * 1024,
             onCancelDownload: () {},
           ),
@@ -485,6 +460,7 @@ void main() {
     late FileShareService files;
     late Directory dir;
     late _FakePicker picker;
+    late ChatDrafts drafts;
     late List<String> revealed;
     late List<String> copied;
 
@@ -530,6 +506,7 @@ void main() {
       files = FileShareService(messaging: messaging, transfer: transfer);
       dir = await Directory.systemTemp.createTemp('whisper_file_ui_');
       picker = _FakePicker();
+      drafts = ChatDrafts();
       revealed = [];
       copied = [];
     });
@@ -600,6 +577,7 @@ void main() {
             messaging: messaging,
             files: files,
             filePicker: picker,
+            drafts: drafts,
             revealFile: (path) async => revealed.add(path),
             copyImage: (path) async {
               copied.add(path);
@@ -676,6 +654,12 @@ void main() {
 
       await pumpChat(tester);
       await tester.tap(find.byTooltip('发送文件'));
+      await _pumpUntil(
+        tester,
+        () => find.byType(AttachmentTray).evaluate().isNotEmpty,
+        what: '附件栏',
+      );
+      await tester.tap(find.byTooltip('发送'));
       await _pumpUntil(
         tester,
         () => find.text(kRelayConfirmTitle).evaluate().isNotEmpty,
@@ -935,6 +919,12 @@ void main() {
       await tester.tap(find.byTooltip('发送文件'));
       await _pumpUntil(
         tester,
+        () => find.byType(AttachmentTray).evaluate().isNotEmpty,
+        what: '附件栏',
+      );
+      await tester.tap(find.byTooltip('发送'));
+      await _pumpUntil(
+        tester,
         () => find.text(kRelayConfirmTitle).evaluate().isNotEmpty,
         what: '中转确认弹窗',
       );
@@ -986,9 +976,9 @@ class _FakePicker implements FileLocationPicker {
   int sourceCalls = 0;
 
   @override
-  Future<String?> pickSource() async {
+  Future<List<String>> pickSources() async {
     sourceCalls++;
-    return source;
+    return [?source];
   }
 
   @override

@@ -10,6 +10,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
 import 'package:path/path.dart' as p;
 
 import '../call/call_signal.dart';
@@ -53,7 +54,7 @@ class FileDirectIncoming {
   final FileOffer offer;
 
   bool _accepted = false;
-  int _done = 0;
+  final _progress = ValueNotifier<int>(0);
   String? _error;
   String? _sdp;
   Timer? _timer;
@@ -64,7 +65,10 @@ class FileDirectIncoming {
 
   int get total => offer.size;
 
-  int get done => _done;
+  int get done => _progress.value;
+
+  /// 已收到的字节数；只有它变时不发 [FileDirectService.updates]。
+  ValueListenable<int> get progress => _progress;
 
   String? get error => _error;
 
@@ -104,6 +108,13 @@ class FileDirectService {
 
   Stream<String> get updates => _updates.stream;
 
+  /// 正在传，或有来传等着接受：这时 [send] 会得到 `busy`。
+  bool get busy =>
+      _live != null ||
+      _incoming.values.any(
+        (item) => item.needsAccept || item._accepted && !item.failed,
+      );
+
   /// 一个会话里待接受、进行中和失败的来传。
   List<FileDirectIncoming> incoming(String sessionId) => [
     for (final item in _incoming.values)
@@ -122,10 +133,7 @@ class FileDirectService {
     CancelToken? cancel,
     TransferProgress? onProgress,
   }) async {
-    if (_live != null ||
-        _incoming.values.any(
-          (item) => item.needsAccept || item._accepted && !item.failed,
-        )) {
+    if (busy) {
       throw const FileTransferException('busy');
     }
     // 先占住再算哈希：大文件要算很久，这期间再发一个或接受来传都应当得到 busy，
@@ -280,14 +288,14 @@ class FileDirectService {
       _pendingPaths[incoming.offer.fileId] = saved.absolute.path;
       _incoming.remove(xferId);
       await _endLive(sendEnd: false);
-      _notify();
+      _notify(incoming.sessionId);
       return saved;
     } on TransferCancelled {
       await live.receiver?.close();
       incoming._timer?.cancel();
       _incoming.remove(xferId);
       await _endLive(reason: FileDirectSignal.reasonCancel);
-      _notify();
+      _notify(incoming.sessionId);
       rethrow;
     } on FileTransferException catch (error) {
       incoming._error = error.code;
@@ -316,7 +324,7 @@ class FileDirectService {
         FileDirectSignal.end(xferId, FileDirectSignal.reasonReject).encode(),
       ),
     );
-    _notify();
+    _notify(incoming.sessionId);
   }
 
   /// 取消当前正在进行的直传（呼出或已接受的来传）。
@@ -348,7 +356,7 @@ class FileDirectService {
     }
     _incoming.remove(id);
     _pendingCandidates.remove(id);
-    _notify();
+    _notify(incoming.sessionId);
   }
 
   void cancelSession(String sessionId) {
@@ -626,7 +634,7 @@ class FileDirectService {
     _throwIfCancelled(live.cancel);
     await live.link?.sendText(FileDirectProtocol.ack(index));
     final done = _doneBytes(index, live.offer!.size);
-    live.incoming?._done = done;
+    live.incoming?._progress.value = done;
     live.onProgress?.call(done, live.offer!.size);
     _armProgressTimer(live);
   }

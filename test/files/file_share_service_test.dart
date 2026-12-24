@@ -337,6 +337,30 @@ void main() {
       expect(connection.sentOfType('msg').single['id'], id);
     });
 
+    test('进度变化只通知那条传输，不发 updates', () async {
+      final file = await source(4 * _mib);
+      final events = <String>[];
+      final seen = <int>[];
+      final sub = files.updates.listen(events.add);
+      addTearDown(sub.cancel);
+      fileRelay.before = (op, index) async {
+        if (op != 'put' || index != 0) return;
+        await pumpEventQueue();
+        events.clear();
+        final state = files.uploads(_sessionId).single;
+        state.progress.addListener(() => seen.add(state.done));
+      };
+      final before = files.sendViaRelay(bobContact, file);
+      var during = 0;
+      final watch = files.updates.listen((_) {
+        if (files.uploads(_sessionId).isNotEmpty) during++;
+      });
+      addTearDown(watch.cancel);
+      await before;
+      expect(seen, [_mib, 2 * _mib, 3 * _mib, 4 * _mib]);
+      expect(during, lessThanOrEqualTo(2)); // 开始和落库，与块数无关
+    });
+
     test('上传途中能看到进度，可以取消；取消后不发消息、删掉已上传的块', () async {
       final file = await source(3 * _mib);
       late FileTransferState seen;

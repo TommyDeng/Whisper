@@ -36,6 +36,7 @@ import 'relay/ws_connector.dart';
 import 'session/rtc_config.dart';
 import 'storage/app_database.dart';
 import 'storage/settings_store.dart';
+import 'ui/chat_draft.dart';
 import 'ui/ui_focus.dart';
 import 'update/app_update.dart';
 import 'update/update_checker.dart';
@@ -83,6 +84,9 @@ class AppServices {
 
   /// 当前窗口和打开的会话，供来信提示音使用。
   final uiFocus = UiFocus();
+
+  /// 每个联系人没发出去的文字和附件。
+  final chatDrafts = ChatDrafts();
 
   /// 关到托盘、托盘菜单、任务栏闪烁。
   late final AppWindow window = AppWindow(
@@ -243,6 +247,7 @@ class AppServices {
   /// 删除联系人及其本地消息。
   Future<void> removeContact(Contact contact) async {
     files.cancelSession(contact.sessionId);
+    chatDrafts.remove(contact.deviceId);
     await messaging.forget(contact);
     await ContactStore.deleteContact(contact.deviceId);
   }
@@ -258,6 +263,7 @@ class AppServices {
     calls.dismiss();
     await pairing.reset();
     files.reset();
+    chatDrafts.clear();
     await messaging.reset();
     await chatImages.clear();
     await AppDatabase.destroy();
