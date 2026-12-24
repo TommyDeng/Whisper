@@ -30,6 +30,7 @@ import 'clipboard_image.dart';
 import 'file_drop.dart';
 import 'file_transfer_ui.dart';
 import 'image_viewer.dart';
+import 'safety_code_dialog.dart';
 
 /// 聊天气泡
 class ChatBubble extends StatelessWidget {
@@ -110,8 +111,8 @@ class ChatBubble extends StatelessWidget {
                     fontWeight: FontWeight.w400,
                   ),
                   linkColor: AppTheme.accent,
-                  onLinkOpenFailed: () => ScaffoldMessenger.maybeOf(context)
-                      ?.showSnackBar(const SnackBar(content: Text('无法打开这个链接'))),
+                  onLinkOpenFailed: () =>
+                      showToast(context, '无法打开这个链接', error: true),
                 ),
           ),
         ),
@@ -247,6 +248,9 @@ class ChatScreen extends StatefulWidget {
   /// 把收到的消息标成已读之后调用，联系人列表用它刷新未读数。
   final VoidCallback? onRead;
 
+  /// 改了已验证标记之后调用，联系人列表跟着更新。
+  final VoidCallback? onContactChanged;
+
   const ChatScreen({
     super.key,
     required this.contactName,
@@ -263,6 +267,7 @@ class ChatScreen extends StatefulWidget {
     this.viewerWindow = const ViewerWindow(),
     this.onBack,
     this.onRead,
+    this.onContactChanged,
   });
 
   @override
@@ -348,6 +353,15 @@ class _ChatScreenState extends State<ChatScreen> {
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => unawaited(_askQueued()),
     );
+  }
+
+  @override
+  void didUpdateWidget(ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 从联系人的右键菜单里改了已验证标记
+    if (widget.contact.isVerified != oldWidget.contact.isVerified) {
+      _verified = widget.contact.isVerified;
+    }
   }
 
   /// 窗口回到前台：不在的时候收到的消息这时才算读过。
@@ -804,87 +818,20 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _toast(String text, {bool error = true}) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(text),
-        backgroundColor: error ? AppTheme.alertSoft : null,
-        shape: error
-            ? const RoundedRectangleBorder(
-                borderRadius: AppTheme.corners,
-                side: BorderSide(color: AppTheme.alert),
-              )
-            : null,
-      ),
-    );
+    if (mounted) showToast(context, text, error: error);
   }
 
   Future<void> _showSafetyCode() async {
-    final verified = await showTermDialog<bool>(
-      context: context,
-      builder: (context) => TermDialog(
-        title: '安全码',
-        tag: 'VERIFY_',
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('通过电话或当面，和对方核对这串安全码。两边一致，说明没有人冒充对方。'),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: AppTheme.field,
-                borderRadius: AppTheme.corners,
-                border: Border.all(color: AppTheme.border),
-              ),
-              child: SelectableText(
-                widget.contact.safetyCode,
-                textAlign: TextAlign.center,
-                style: AppTheme.mono(
-                  color: _verified ? AppTheme.accent : AppTheme.amber,
-                  size: 15,
-                  weight: FontWeight.w600,
-                  letterSpacing: 1.5,
-                  height: 1.6,
-                ),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('关闭'),
-          ),
-          BusyAction(
-            onRun: () async {
-              final next = !_verified;
-              try {
-                await ContactStore.updateContactVerification(
-                  widget.contact.deviceId,
-                  next,
-                );
-              } catch (_) {
-                _toast('没有保存成功，请再试一次。');
-                return;
-              }
-              if (context.mounted) Navigator.of(context).pop(next);
-            },
-            builder: (context, onPressed, busy) => _verified
-                ? OutlinedButton(
-                    onPressed: onPressed,
-                    child: BusyLabel('取消已验证标记', busy: busy),
-                  )
-                : FilledButton(
-                    onPressed: onPressed,
-                    child: BusyLabel('已核对一致', busy: busy),
-                  ),
-          ),
-        ],
-      ),
+    final contact = widget.contact.copyWith(isVerified: _verified);
+    final verified = await showSafetyCodeDialog(
+      context,
+      contact,
+      save: (verified) =>
+          ContactStore.updateContactVerification(contact.deviceId, verified),
     );
-    if (verified != null && mounted) setState(() => _verified = verified);
+    if (verified == null || !mounted) return;
+    setState(() => _verified = verified);
+    widget.onContactChanged?.call();
   }
 
   Future<void> _toggleBurn() async {
@@ -895,14 +842,9 @@ class _ChatScreenState extends State<ChatScreen> {
     );
     if (!mounted) return;
     setState(() => _burn = enabled);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          enabled
-              ? '阅后即焚已开启：之后你发出的消息，对方读过后两边都会删除。'
-              : '阅后即焚已关闭。已经发出的阅后即焚消息不受影响。',
-        ),
-      ),
+    _toast(
+      enabled ? '阅后即焚已开启：之后你发出的消息，对方读过后两边都会删除。' : '阅后即焚已关闭。已经发出的阅后即焚消息不受影响。',
+      error: false,
     );
   }
 
@@ -925,9 +867,7 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       await AppServices.instance.calls.start(widget.contact);
     } on StateError {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('已有一通通话在进行')));
+      _toast('已有一通通话在进行', error: false);
     }
   }
 

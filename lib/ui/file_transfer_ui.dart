@@ -12,6 +12,8 @@ import '../files/file_cipher.dart' show FileCipher;
 import 'app_theme.dart';
 import 'busy_action.dart';
 import 'chat_images.dart';
+import 'confirm_dialog.dart';
+import 'term_menu.dart';
 
 /// 下载前和下载失败时展示的说明。
 const String kOneTimeDownloadNotice = '一个文件只能成功下载一次，下载后中继上就删了。';
@@ -106,29 +108,14 @@ Future<void> revealFileInFolder(String path) async {
 }
 
 /// 目标已存在时询问是否覆盖。用户取消或关掉对话框返回 false。
-Future<bool> confirmOverwrite(BuildContext context, String name) async {
-  final result = await showTermDialog<bool>(
-    context: context,
-    builder: (context) => TermDialog(
-      title: '文件已存在',
-      tag: 'CONFIRM_',
-      width: 400,
-      content: Text('“$name”已经存在，要覆盖吗？'),
-      actions: [
-        // 覆盖不能恢复，直接按回车是取消
-        TextButton(
-          autofocus: true,
-          onPressed: () => Navigator.of(context).pop(false),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(true),
-          child: const Text('覆盖'),
-        ),
-      ],
-    ),
+Future<bool> confirmOverwrite(BuildContext context, String name) {
+  return showTermConfirm(
+    context,
+    title: '文件已存在',
+    body: '“$name”已经存在，要覆盖吗？',
+    confirmLabel: '覆盖',
+    danger: true,
   );
-  return result ?? false;
 }
 
 /// 确认经服务器中转发送时的标题。
@@ -205,7 +192,7 @@ Future<bool> confirmRelaySend(
         actions: [
           FilledButton(
             autofocus: true,
-            onPressed: () => Navigator.of(context).pop(),
+            onPressed: () => closeTermDialog(context),
             child: const Text('知道了'),
           ),
         ],
@@ -213,34 +200,17 @@ Future<bool> confirmRelaySend(
     );
     return false;
   }
-  final result = await showTermDialog<bool>(
-    context: context,
-    builder: (context) => TermDialog(
-      title: kRelayConfirmTitle,
-      tag: 'CONFIRM_',
-      width: 400,
-      content: Text(
-        relayConfirmBody(
-          reason: reason,
-          size: sum(fits),
-          count: fits.length,
-          skipped: sizes.length - fits.length,
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(false),
-          child: const Text('取消'),
-        ),
-        FilledButton(
-          autofocus: true,
-          onPressed: () => Navigator.of(context).pop(true),
-          child: const Text(kRelayConfirmSend),
-        ),
-      ],
+  return showTermConfirm(
+    context,
+    title: kRelayConfirmTitle,
+    body: relayConfirmBody(
+      reason: reason,
+      size: sum(fits),
+      count: fits.length,
+      skipped: sizes.length - fits.length,
     ),
+    confirmLabel: kRelayConfirmSend,
   );
-  return result ?? false;
 }
 
 /// 还没开始传的文件：一行字加一个取消。
@@ -657,11 +627,11 @@ class VideoMessageCard extends StatelessWidget {
       waitDuration: const Duration(milliseconds: 800),
       child: Pressable(
         onPressed: onPlay,
-        onSecondaryTapUp: (details) => showTermMenuAt(
-          context,
-          details.globalPosition,
-          [('播放', onPlay), if (onReveal != null) ('打开所在位置', onReveal!)],
-        ),
+        onSecondaryTapUp: (details) =>
+            showTermMenu(context, details.globalPosition & Size.zero, [
+              TermMenuItem('播放', onPlay),
+              if (onReveal != null) TermMenuItem('打开所在位置', onReveal!),
+            ]),
         builder: (context, states) {
           final active =
               states.contains(WidgetState.hovered) ||

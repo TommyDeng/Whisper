@@ -487,17 +487,23 @@ class InviterPairing extends PairingFlow {
     if (_status != PairingStatus.requestReceived || requester == null || _deciding) return;
     _deciding = true;
     final sessionId = PairingPayload.newSessionId();
-    final payload = await PairingPayload.sealResponse(
-      inviterPrivateKey: identity.x25519PrivateKey,
-      joinerPublicKey: requester.x25519PublicKey,
-      token: invitation.token,
-      sessionId: sessionId,
-      inviter: PairProfile(
-        x25519PublicKey: identity.x25519PublicKey,
-        ed25519PublicKey: identity.ed25519PublicKey,
-        name: _clampName(await myName()),
-      ),
-    );
+    final String payload;
+    try {
+      payload = await PairingPayload.sealResponse(
+        inviterPrivateKey: identity.x25519PrivateKey,
+        joinerPublicKey: requester.x25519PublicKey,
+        token: invitation.token,
+        sessionId: sessionId,
+        inviter: PairProfile(
+          x25519PublicKey: identity.x25519PublicKey,
+          ed25519PublicKey: identity.ed25519PublicKey,
+          name: _clampName(await myName()),
+        ),
+      );
+    } catch (_) {
+      _deciding = false; // 没做成，可以再点批准或拒绝
+      rethrow;
+    }
     if (isFinished) return;
     _peer = PairedPeer(sessionId: sessionId, myRole: 'a', profile: requester);
     _response = (accepted: true, payload: payload);

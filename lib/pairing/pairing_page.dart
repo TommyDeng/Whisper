@@ -10,6 +10,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../app_services.dart';
 import '../storage/settings_store.dart';
 import '../ui/app_theme.dart';
+import '../ui/busy_action.dart';
 import 'invitation_code.dart';
 import 'pairing_flow.dart';
 import 'pairing_manager.dart';
@@ -39,13 +40,18 @@ class _PairingPageState extends State<PairingPage> {
   late final PairingManager _manager =
       widget.manager ?? AppServices.instance.pairing;
   final _codeController = TextEditingController();
+  final _codeFocus = FocusNode();
   final _nameController = TextEditingController();
   final List<StreamSubscription<void>> _subscriptions = [];
 
   InvitationCode? _invitation;
   String? _invitationError;
   String? _joinError;
-  bool _joining = false;
+
+  /// 各个按钮的“进行中”。一个请求的批准和拒绝共用一个：点了其中一个，另一个就无效。
+  final _busy = BusyGroup();
+  static const _approveTag = 'approve';
+  static const _rejectTag = 'reject';
 
   /// 中继不收我们的邀请（不是成员）。
   bool _refused = false;
@@ -87,7 +93,9 @@ class _PairingPageState extends State<PairingPage> {
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
+    _busy.dispose();
     _codeController.dispose();
+    _codeFocus.dispose();
     _nameController.dispose();
     super.dispose();
   }
@@ -128,11 +136,8 @@ class _PairingPageState extends State<PairingPage> {
 
   Future<void> _join() async {
     final code = _codeController.text.trim();
-    if (code.isEmpty || _joining) return;
-    setState(() {
-      _joining = true;
-      _joinError = null;
-    });
+    if (code.isEmpty) return;
+    setState(() => _joinError = null);
     await _saveName();
     JoinError? error;
     String? unexpected;
@@ -143,7 +148,6 @@ class _PairingPageState extends State<PairingPage> {
     }
     if (!mounted) return;
     setState(() {
-      _joining = false;
       _joinError =
           unexpected ??
           switch (error) {
@@ -155,6 +159,43 @@ class _PairingPageState extends State<PairingPage> {
           };
       if (_joinError == null) _codeController.clear();
     });
+  }
+
+  Future<void> _paste() async {
+    String? text;
+    try {
+      text = (await Clipboard.getData(Clipboard.kTextPlain))?.text?.trim();
+    } catch (_) {
+      _toast('没能读取剪贴板，请再试一次。', error: true);
+      return;
+    }
+    if (!mounted) return;
+    if (text == null || text.isEmpty) {
+      _toast('剪贴板里没有文字。', error: true);
+      return;
+    }
+    setState(() => _joinError = null);
+    _codeController.text = text;
+    _codeFocus.requestFocus();
+  }
+
+  Future<void> _copyInvitation(String code) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: code));
+    } catch (_) {
+      _toast('没能复制，请再试一次。', error: true);
+      return;
+    }
+    _toast('邀请码已复制');
+  }
+
+  /// 批准、拒绝、取消：没做成就说一声，可以再点。
+  Future<void> _decide(Future<void> Function() action) async {
+    try {
+      await action();
+    } catch (_) {
+      _toast('没有成功，请再试一次。', error: true);
+    }
   }
 
   void _onNotice(PairingNotice notice) {
@@ -173,9 +214,8 @@ class _PairingPageState extends State<PairingPage> {
     }
   }
 
-  void _toast(String text) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  void _toast(String text, {bool error = false}) {
+    if (mounted) showToast(context, text, error: error);
   }
 
   @override
@@ -187,7 +227,7 @@ class _PairingPageState extends State<PairingPage> {
       content: _buildBody(context),
       actions: [
         TextButton(
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: () => closeTermDialog(context),
           child: const Text('关闭'),
         ),
       ],
@@ -240,24 +280,37 @@ class _PairingPageState extends State<PairingPage> {
             Expanded(
               child: TextField(
                 controller: _codeController,
+                focusNode: _codeFocus,
                 style: AppTheme.mono(color: AppTheme.text, size: 13.5),
                 decoration: InputDecoration(
-                  hintText: '粘贴邀请码',
+                  hintText: '对方发来的邀请码',
                   isDense: true,
                   errorText: _joinError,
                   errorMaxLines: 2,
                   prefixIcon: _prompt(),
                   prefixIconConstraints: const BoxConstraints(),
+                  suffixIcon: BusyIconButton(
+                    tooltip: '粘贴邀请码',
+                    icon: Icons.content_paste,
+                    iconSize: 16,
+                    size: 32,
+                    system: true,
+                    onRun: _paste,
+                  ),
                 ),
-                onSubmitted: (_) => unawaited(_join()),
+                onSubmitted: (_) => unawaited(_busy.of('join').run(_join)),
               ),
             ),
             const SizedBox(width: 10),
             SizedBox(
               height: 42,
-              child: FilledButton(
-                onPressed: _joining ? null : () => unawaited(_join()),
-                child: const Text('配对'),
+              child: BusyAction(
+                controller: _busy.of('join'),
+                onRun: _join,
+                builder: (context, onPressed, busy) => FilledButton(
+                  onPressed: onPressed,
+                  child: BusyLabel('配对', busy: busy),
+                ),
               ),
             ),
           ],
@@ -295,6 +348,7 @@ class _PairingPageState extends State<PairingPage> {
 
   Widget _buildRequest(IncomingPairRequest request) {
     final name = request.name.isEmpty ? '（未填名字）' : request.name;
+    final busy = _busy.of('request-${request.inviteId}');
     return Container(
       margin: const EdgeInsets.only(bottom: 20),
       padding: const EdgeInsets.all(14),
@@ -360,16 +414,26 @@ class _PairingPageState extends State<PairingPage> {
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
-              TextButton(
-                style: AppTheme.dangerButton,
-                onPressed: () => _manager.reject(request.inviteId),
-                child: const Text('拒绝'),
+              BusyAction(
+                controller: busy,
+                tag: _rejectTag,
+                onRun: () =>
+                    _decide(() async => _manager.reject(request.inviteId)),
+                builder: (context, onPressed, busy) => TextButton(
+                  style: AppTheme.dangerButton,
+                  onPressed: onPressed,
+                  child: BusyLabel('拒绝', busy: busy),
+                ),
               ),
               const SizedBox(width: 10),
-              FilledButton.icon(
-                onPressed: () => unawaited(_manager.approve(request.inviteId)),
-                icon: const Icon(Icons.done),
-                label: const Text('批准'),
+              BusyAction(
+                controller: busy,
+                tag: _approveTag,
+                onRun: () => _decide(() => _manager.approve(request.inviteId)),
+                builder: (context, onPressed, busy) => FilledButton(
+                  onPressed: onPressed,
+                  child: BusyLabel('批准', busy: busy),
+                ),
               ),
             ],
           ),
@@ -407,9 +471,13 @@ class _PairingPageState extends State<PairingPage> {
               style: const TextStyle(fontSize: 13.5, color: AppTheme.text),
             ),
           ),
-          TextButton(
-            onPressed: () => unawaited(_manager.cancelJoin(join.inviteId)),
-            child: const Text('取消'),
+          BusyAction(
+            controller: _busy.of('cancel-${join.inviteId}'),
+            onRun: () => _decide(() => _manager.cancelJoin(join.inviteId)),
+            builder: (context, onPressed, busy) => TextButton(
+              onPressed: onPressed,
+              child: BusyLabel('取消', busy: busy),
+            ),
           ),
         ],
       ),
@@ -477,9 +545,15 @@ class _PairingPageState extends State<PairingPage> {
                     )
                   : _invitationError == null
                   ? const CircularProgressIndicator(strokeWidth: 2)
-                  : TextButton(
-                      onPressed: () => unawaited(_loadInvitation()),
-                      child: Text('${_invitationError!}，点击重试'),
+                  : BusyAction(
+                      onRun: _loadInvitation,
+                      builder: (context, onPressed, busy) => TextButton(
+                        onPressed: onPressed,
+                        child: BusyLabel(
+                          '${_invitationError!}，点击重试',
+                          busy: busy,
+                        ),
+                      ),
                     ),
             ),
           );
@@ -534,15 +608,15 @@ class _PairingPageState extends State<PairingPage> {
                 ),
               ),
             ),
-            OutlinedButton.icon(
-              onPressed: code == null
-                  ? null
-                  : () {
-                      unawaited(Clipboard.setData(ClipboardData(text: code)));
-                      _toast('邀请码已复制');
-                    },
-              icon: const Icon(Icons.copy),
-              label: const Text('复制'),
+            const SizedBox(width: 12),
+            BusyAction(
+              system: true,
+              onRun: code == null ? null : () => _copyInvitation(code),
+              builder: (context, onPressed, busy) => OutlinedButton.icon(
+                onPressed: onPressed,
+                icon: const Icon(Icons.copy),
+                label: BusyLabel('复制', busy: busy),
+              ),
             ),
           ],
         ),

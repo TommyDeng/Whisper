@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'app_theme.dart';
 import 'busy_action.dart';
 import 'image_viewer.dart' show hiddenThumb;
+import 'term_menu.dart';
 
 export '../files/image_file.dart' show isImageFileName, isVideoFileName;
 
@@ -63,32 +64,10 @@ Future<void> showChatImageMenu(
   VoidCallback? onCopy,
   VoidCallback? onSave,
 }) async {
-  await showTermMenuAt(context, position, [
-    if (onCopy != null) (kCopyImageLabel, onCopy),
-    if (onSave != null) (kSaveImageLabel, onSave),
+  await showTermMenu(context, position & Size.zero, [
+    if (onCopy != null) TermMenuItem(kCopyImageLabel, onCopy),
+    if (onSave != null) TermMenuItem(kSaveImageLabel, onSave),
   ]);
-}
-
-/// 在 [position]（全局坐标）弹出一个菜单，每项是（文字，点了做什么）。没有项时不弹。
-Future<void> showTermMenuAt(
-  BuildContext context,
-  Offset position,
-  List<(String, VoidCallback)> items,
-) async {
-  if (items.isEmpty) return;
-  final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
-  final chosen = await showMenu<VoidCallback>(
-    context: context,
-    position: RelativeRect.fromRect(
-      position & Size.zero,
-      Offset.zero & overlay.size,
-    ),
-    items: [
-      for (final (label, action) in items)
-        PopupMenuItem(value: action, child: Text(label)),
-    ],
-  );
-  chosen?.call();
 }
 
 /// 聊天气泡里图片的最大显示尺寸（逻辑像素）。

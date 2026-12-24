@@ -18,7 +18,10 @@ abstract final class Motion {
   /// 悬停、按下的颜色和缩放。
   static const Duration fast = Duration(milliseconds: 110);
 
-  /// 对话框、聊天区切换。
+  /// 开关滑动、聊天区换人。
+  static const Duration slide = Duration(milliseconds: 150);
+
+  /// 对话框、通话条。
   static const Duration medium = Duration(milliseconds: 200);
 
   static const Curve curve = Curves.easeOutCubic;
@@ -317,11 +320,61 @@ Future<T?> showTermDialog<T>({
     barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
     barrierColor: AppTheme.scrim,
     transitionDuration: Motion.medium,
-    pageBuilder: (context, animation, secondaryAnimation) =>
-        SafeArea(child: Builder(builder: builder)),
+    pageBuilder: (context, animation, secondaryAnimation) => SafeArea(
+      child: _DialogPage(dismissible: barrierDismissible, builder: builder),
+    ),
     transitionBuilder: (context, animation, secondaryAnimation, child) =>
         TermPopTransition(animation: animation, child: child),
   );
+}
+
+/// 给对话框垫一个透明的 Scaffold：对话框开着时，提示显示在它上面，不被遮罩压暗。
+class _DialogPage extends StatelessWidget {
+  const _DialogPage({required this.dismissible, required this.builder});
+
+  final bool dismissible;
+  final WidgetBuilder builder;
+
+  @override
+  Widget build(BuildContext context) {
+    void dismiss() {
+      if (ModalRoute.of(context)?.isCurrent ?? false) {
+        unawaited(Navigator.of(context).maybePop());
+      }
+    }
+
+    // Scaffold 会拦下 Esc（留给侧边抽屉用）和点在对话框外面的点击，这里接回去。
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: Actions(
+        actions: {
+          if (dismissible)
+            DismissIntent: CallbackAction<DismissIntent>(
+              onInvoke: (_) => dismiss(),
+            ),
+        },
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (dismissible)
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                excludeFromSemantics: true,
+                onTap: dismiss,
+              ),
+            Builder(builder: builder),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 关掉 [context] 所在的对话框。已经在关的不再关：连点几下不会把下面的页面也退掉。
+void closeTermDialog<T>(BuildContext context, [T? result]) {
+  if (ModalRoute.of(context)?.isCurrent ?? false) {
+    Navigator.of(context).pop(result);
+  }
 }
 
 /// 对话框和大图查看的进出场：淡入 + 放大 + 上移 8px。
@@ -368,7 +421,7 @@ class PaneSwitcher extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedSwitcher(
-      duration: Motion.medium,
+      duration: Motion.slide,
       switchInCurve: Motion.curve,
       switchOutCurve: Curves.easeInCubic,
       // 旧内容直接叠在下面淡出，不和新内容抢位置。

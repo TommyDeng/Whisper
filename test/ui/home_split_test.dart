@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -95,18 +93,9 @@ void main() {
     await tester.tap(find.text('妈妈'));
     await tester.pumpAndSettle();
 
-    // 删除按钮鼠标移上去才出现。
-    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-    await mouse.addPointer(location: Offset.zero);
-    addTearDown(mouse.removePointer);
-    await mouse.moveTo(tester.getCenter(find.text('妈妈')));
+    await tester.tap(find.text('妈妈'), buttons: kSecondaryButton);
     await tester.pumpAndSettle();
-    await tester.tap(
-      find.descendant(
-        of: find.widgetWithText(ContactItem, '妈妈'),
-        matching: find.byTooltip('删除联系人'),
-      ),
-    );
+    await tester.tap(find.text('删除联系人…'));
     await tester.pumpAndSettle();
     expect(find.text('删除 妈妈？'), findsOneWidget);
     await tester.tap(find.text('删除'));

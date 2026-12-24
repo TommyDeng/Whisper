@@ -533,7 +533,7 @@ class TermDialog extends StatelessWidget {
     required this.content,
     this.actions = const [],
     this.width = 440,
-    this.onClose,
+    this.closable = true,
   });
 
   final String title;
@@ -542,8 +542,8 @@ class TermDialog extends StatelessWidget {
   final List<Widget> actions;
   final double width;
 
-  /// 右上角关闭按钮做的事；不给就是关掉对话框、不带返回值。
-  final VoidCallback? onClose;
+  /// 右上角的关闭按钮能不能点；正在做不能中断的事时给 false。
+  final bool closable;
 
   @override
   Widget build(BuildContext context) {
@@ -590,7 +590,7 @@ class TermDialog extends StatelessWidget {
                     icon: Icons.close,
                     iconSize: 16,
                     size: 32,
-                    onPressed: onClose ?? () => Navigator.of(context).pop(),
+                    onPressed: closable ? () => closeTermDialog(context) : null,
                   ),
                 ],
               ),
@@ -623,6 +623,25 @@ class TermDialog extends StatelessWidget {
   }
 }
 
+/// 窗口底部的一句提示；上一句还没消失的话马上换成新的。
+void showToast(BuildContext context, String text, {bool error = false}) {
+  ScaffoldMessenger.maybeOf(context)
+    ?..removeCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        content: Text(text),
+        duration: Duration(seconds: error ? 4 : 2),
+        backgroundColor: error ? AppTheme.alertSoft : null,
+        shape: error
+            ? const RoundedRectangleBorder(
+                borderRadius: AppTheme.corners,
+                side: BorderSide(color: AppTheme.alert),
+              )
+            : null,
+      ),
+    );
+}
+
 /// 发光的细进度线。[value] 为 null 时是不确定进度。
 class GlowProgress extends StatelessWidget {
   const GlowProgress({super.key, this.value, this.color = AppTheme.accent});
@@ -644,8 +663,7 @@ class GlowProgress extends StatelessWidget {
   }
 }
 
-/// 方形开关。开＝主色边、主色方块靠右；关＝暗边、暗方块靠左。
-/// [onChanged] 为 null 时不可点。
+/// 开关。[onChanged] 为 null 时不可点。空格和回车也能拨。
 class TermSwitch extends StatelessWidget {
   const TermSwitch({super.key, required this.value, required this.onChanged});
 
@@ -654,38 +672,30 @@ class TermSwitch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final enabled = onChanged != null;
-    final on = value && enabled;
+    final onChanged = this.onChanged;
+    final on = value && onChanged != null;
     return Semantics(
       toggled: value,
-      enabled: enabled,
-      child: MouseRegion(
-        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: enabled ? () => onChanged!(!value) : null,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Pressable(
+        onPressed: onChanged == null ? null : () => onChanged(!value),
+        builder: (context, states) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: AnimatedContainer(
+            duration: Motion.slide,
+            curve: Motion.curve,
+            width: 38,
+            height: 20,
+            padding: const EdgeInsets.all(2),
+            alignment: value ? Alignment.centerRight : Alignment.centerLeft,
+            decoration: BoxDecoration(
+              color: on ? AppTheme.accentSoft : AppTheme.field,
+              borderRadius: AppTheme.corners,
+              border: Border.all(color: on ? AppTheme.accent : AppTheme.border),
+            ),
             child: Container(
-              width: 38,
-              height: 20,
-              padding: const EdgeInsets.all(2),
-              alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-              decoration: BoxDecoration(
-                color: on ? AppTheme.accentSoft : AppTheme.field,
-                borderRadius: AppTheme.corners,
-                border: Border.all(
-                  color: on ? AppTheme.accent : AppTheme.border,
-                ),
-              ),
-              child: Container(
-                width: 14,
-                height: 14,
-                decoration: BoxDecoration(
-                  color: on ? AppTheme.accent : AppTheme.text3,
-                  boxShadow: on ? AppTheme.glow : null,
-                ),
-              ),
+              width: 14,
+              height: 14,
+              color: on ? AppTheme.accent : AppTheme.text3,
             ),
           ),
         ),
