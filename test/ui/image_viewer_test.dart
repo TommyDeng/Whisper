@@ -53,12 +53,14 @@ void main() {
 
   /// 当前这张图画在哪。
   Rect shown(WidgetTester tester) => tester.getRect(
-    find.descendant(
-      of: find.byType(ImageViewer),
-      matching: find.byWidgetPredicate(
-        (widget) => widget is Semantics && widget.properties.image == true,
-      ),
-    ).first,
+    find
+        .descendant(
+          of: find.byType(ImageViewer),
+          matching: find.byWidgetPredicate(
+            (widget) => widget is Semantics && widget.properties.image == true,
+          ),
+        )
+        .first,
   );
 
   Future<void> settle(WidgetTester tester) async {
@@ -88,7 +90,6 @@ void main() {
               child: ChatImageThumb(
                 path: images[initial].path,
                 name: images[initial].name,
-                textColor: AppTheme.text,
                 onOpen: (rect, token) => showImageViewer(
                   context,
                   images: images,

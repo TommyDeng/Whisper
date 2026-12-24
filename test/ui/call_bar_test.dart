@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:whisper/call/call_audio.dart';
 import 'package:whisper/call/call_service.dart';
@@ -8,17 +9,17 @@ import 'package:whisper/ui/call_overlay.dart';
 import 'package:whisper/voice/ice_strategy.dart';
 
 Contact _contact() => Contact(
-      deviceId: 'bob',
-      name: 'Bob',
-      x25519PublicKeyBase64: 'k',
-      ed25519PublicKeyBase64: 'e',
-      safetyCode: 'code',
-      isVerified: false,
-      createdAt: 1,
-      lastMessageTime: 0,
-      sessionId: 'session-call-bar',
-      peerRole: 'a',
-    );
+  deviceId: 'bob',
+  name: 'Bob',
+  x25519PublicKeyBase64: 'k',
+  ed25519PublicKeyBase64: 'e',
+  safetyCode: 'code',
+  isVerified: false,
+  createdAt: 1,
+  lastMessageTime: 0,
+  sessionId: 'session-call-bar',
+  peerRole: 'a',
+);
 
 class _NoTransport implements CallTransport {
   @override
@@ -59,7 +60,10 @@ void main() {
                 now: now,
               ),
               const Expanded(
-                child: TextField(key: inputKey, decoration: InputDecoration(hintText: '输入消息...')),
+                child: TextField(
+                  key: inputKey,
+                  decoration: InputDecoration(hintText: '输入消息...'),
+                ),
               ),
             ],
           ),
@@ -88,7 +92,10 @@ void main() {
             children: [
               CallBar(
                 calls: calls,
-                snapshot: CallSnapshot(phase: CallPhase.incoming, contact: _contact()),
+                snapshot: CallSnapshot(
+                  phase: CallPhase.incoming,
+                  contact: _contact(),
+                ),
                 path: null,
                 micLevel: 0,
               ),
@@ -103,6 +110,70 @@ void main() {
     expect(find.text('拒接'), findsOneWidget);
     await tester.enterText(find.byKey(inputKey), 'hi');
     expect(find.text('hi'), findsOneWidget);
+  });
+
+  testWidgets('来电、呼叫、接通、重连、结束，通话条都一样高', (tester) async {
+    final heights = <CallPhase, double>{};
+    for (final phase in CallPhase.values) {
+      if (phase == CallPhase.idle) continue;
+      for (final reconnecting in [false, true]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.dark,
+            home: Scaffold(
+              body: Column(
+                children: [
+                  CallBar(
+                    calls: calls,
+                    snapshot: CallSnapshot(
+                      phase: phase,
+                      contact: _contact(),
+                      reconnecting: reconnecting,
+                      connectedAt: DateTime(2026, 1, 1, 12),
+                    ),
+                    path: IcePathType.lan,
+                    micLevel: 0.5,
+                    now: DateTime(2026, 1, 1, 12, 0, 30),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        heights[phase] = tester.getSize(find.byType(CallBar)).height;
+        expect(heights[phase], 68, reason: '$phase');
+      }
+    }
+  });
+
+  testWidgets('最窄的窗口里通话时长也显示得全', (tester) async {
+    tester.view.physicalSize = const Size(480, 560);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark,
+        home: Scaffold(
+          body: CallBar(
+            calls: calls,
+            snapshot: CallSnapshot(
+              phase: CallPhase.active,
+              contact: _contact(),
+              muted: true,
+              connectedAt: DateTime(2026, 1, 1, 12),
+            ),
+            path: IcePathType.lan,
+            micLevel: 0,
+            now: DateTime(2026, 1, 1, 12, 12, 5),
+          ),
+        ),
+      ),
+    );
+    final duration = tester.renderObject<RenderParagraph>(
+      find.descendant(of: find.text('12:05'), matching: find.byType(RichText)),
+    );
+    expect(duration.didExceedMaxLines, isFalse);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('播放设备写在“详情”里，不用悬停；没展开时不显示', (tester) async {

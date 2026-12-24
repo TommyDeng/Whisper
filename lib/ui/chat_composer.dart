@@ -50,129 +50,119 @@ class ChatComposer extends StatelessWidget {
     final line = _fontSize * _lineHeight;
     final lines = (maxHeight * 0.55 / line).floor().clamp(2, maxLines);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 20, 16),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ListenableBuilder(
-            listenable: draft,
-            builder: (context, _) => draft.attachments.isEmpty
-                ? const SizedBox.shrink()
-                : Padding(
-                    padding: const EdgeInsets.only(left: 40, bottom: 8),
-                    child: AttachmentTray(
-                      items: draft.attachments,
-                      onRemove: draft.remove,
-                      disabled: burn,
-                      maxHeight: math.min(
-                        AttachmentTray.tileHeight * 2 + 8,
-                        maxHeight * 0.35,
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      child: ListenableBuilder(
+        listenable: focusNode,
+        builder: (context, child) => AnimatedContainer(
+          duration: Motion.fast,
+          padding: const EdgeInsets.all(_inset),
+          decoration: BoxDecoration(
+            color: AppTheme.field,
+            borderRadius: AppTheme.composerCorners,
+            border: Border.all(
+              color: focusNode.hasFocus ? AppTheme.text3 : AppTheme.border,
+            ),
+          ),
+          child: child,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ListenableBuilder(
+              listenable: draft,
+              builder: (context, _) => draft.attachments.isEmpty
+                  ? const SizedBox.shrink()
+                  : Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: AttachmentTray(
+                        items: draft.attachments,
+                        onRemove: draft.remove,
+                        disabled: burn,
+                        maxHeight: math.min(
+                          AttachmentTray.tileHeight * 2 + 8,
+                          maxHeight * 0.35,
+                        ),
                       ),
                     ),
-                  ),
-          ),
-          Row(
-            // 按钮贴着最后一行
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(bottom: 2),
-                child: BusyIconButton(
-                  tooltip: burn ? kBurnDisablesFileSend : '发送文件',
-                  icon: Icons.attach_file,
-                  controller: attachBusy,
-                  system: true,
-                  onRun: burn ? null : onAttach,
-                ),
-              ),
-              const SizedBox(width: 4),
-              Expanded(child: _buildField(lines)),
-            ],
-          ),
-        ],
+            ),
+            _buildField(lines),
+          ],
+        ),
       ),
     );
   }
 
+  /// 按钮离输入框边 5，加上 1 的描边正好是 6：20 的圆角里套一个直径 28 的圆。
+  static const double _inset = 5;
+
   Widget _buildField(int lines) {
-    return ListenableBuilder(
-      listenable: focusNode,
-      builder: (context, child) => AnimatedContainer(
-        duration: Motion.fast,
-        decoration: BoxDecoration(
-          color: AppTheme.field,
-          borderRadius: AppTheme.corners,
-          border: Border.all(
-            color: focusNode.hasFocus ? AppTheme.accent : AppTheme.border,
-          ),
+    return Row(
+      // 按钮贴着最后一行
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        BusyIconButton(
+          tooltip: burn ? kBurnDisablesFileSend : '发送文件',
+          icon: Icons.attach_file,
+          size: 28,
+          iconSize: 18,
+          controller: attachBusy,
+          system: true,
+          onRun: burn ? null : onAttach,
         ),
-        child: child,
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Expanded(
-            child: Actions(
-              // Ctrl+V、Shift+Insert 都走这里；右键菜单里的粘贴也调同一个函数
-              actions: {
-                PasteTextIntent: CallbackAction<PasteTextIntent>(
-                  onInvoke: (_) {
-                    onPaste();
-                    return null;
-                  },
+        Expanded(
+          child: Actions(
+            // Ctrl+V、Shift+Insert 都走这里；右键菜单里的粘贴也调同一个函数
+            actions: {
+              PasteTextIntent: CallbackAction<PasteTextIntent>(
+                onInvoke: (_) {
+                  onPaste();
+                  return null;
+                },
+              ),
+            },
+            child: Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: _onKey,
+              child: TextField(
+                controller: draft.text,
+                focusNode: focusNode,
+                autofocus: true,
+                minLines: 1,
+                maxLines: lines,
+                keyboardType: TextInputType.multiline,
+                textInputAction: TextInputAction.newline,
+                style: const TextStyle(
+                  color: AppTheme.text,
+                  fontSize: _fontSize,
+                  height: _lineHeight,
                 ),
-              },
-              child: Focus(
-                canRequestFocus: false,
-                skipTraversal: true,
-                onKeyEvent: _onKey,
-                child: TextField(
-                  controller: draft.text,
-                  focusNode: focusNode,
-                  autofocus: true,
-                  minLines: 1,
-                  maxLines: lines,
-                  keyboardType: TextInputType.multiline,
-                  textInputAction: TextInputAction.newline,
-                  style: const TextStyle(
-                    color: AppTheme.text,
+                contextMenuBuilder: _contextMenu,
+                decoration: InputDecoration(
+                  hintText: burn ? '输入消息（阅后即焚）' : '输入消息',
+                  hintStyle: const TextStyle(
+                    color: AppTheme.text3,
                     fontSize: _fontSize,
                     height: _lineHeight,
                   ),
-                  contextMenuBuilder: _contextMenu,
-                  decoration: InputDecoration(
-                    hintText: burn ? '输入消息（阅后即焚）' : '输入消息',
-                    hintStyle: const TextStyle(
-                      color: AppTheme.text2,
-                      fontSize: _fontSize,
-                      height: _lineHeight,
-                    ),
-                    isDense: true,
-                    filled: false,
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    contentPadding: const EdgeInsets.fromLTRB(14, 8.5, 8, 8.5),
-                  ),
+                  isDense: true,
+                  filled: false,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: const EdgeInsets.fromLTRB(8, 3.5, 8, 3.5),
                 ),
               ),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.all(5),
-            child: SquareIconButton(
-              tooltip: '发送',
-              icon: Icons.arrow_upward,
-              size: 28,
-              iconSize: 16,
-              background: AppTheme.accent,
-              foreground: AppTheme.onAccent,
-              onPressed: onSubmit,
-            ),
-          ),
-        ],
-      ),
+        ),
+        RoundIconButton(
+          tooltip: '发送',
+          icon: Icons.arrow_upward,
+          onPressed: onSubmit,
+        ),
+      ],
     );
   }
 
@@ -360,16 +350,15 @@ class _AttachmentTile extends StatelessWidget {
           children: [
             body,
             Positioned(
-              right: 2,
-              top: 2,
-              child: SquareIconButton(
+              right: 1,
+              top: 1,
+              child: RoundIconButton(
                 tooltip: '去掉 ${item.name}',
                 icon: Icons.close,
-                size: 28,
-                iconSize: 14,
-                background: AppTheme.panel,
+                size: 22,
+                iconSize: 13,
+                background: AppTheme.border,
                 foreground: AppTheme.text,
-                borderColor: AppTheme.border,
                 onPressed: onRemove,
               ),
             ),
@@ -386,13 +375,9 @@ class _AttachmentTile extends StatelessWidget {
       width: size * 1.25,
       height: size,
       clipBehavior: Clip.antiAlias,
-      foregroundDecoration: BoxDecoration(
-        borderRadius: AppTheme.corners,
-        border: Border.all(color: AppTheme.border),
-      ),
       decoration: const BoxDecoration(
-        color: AppTheme.field,
-        borderRadius: AppTheme.corners,
+        color: AppTheme.raised,
+        borderRadius: AppTheme.cardCorners,
       ),
       child: Image(
         image: ResizeImage(
@@ -413,10 +398,9 @@ class _AttachmentTile extends StatelessWidget {
   Widget _card({required double trailing}) {
     return Container(
       padding: EdgeInsets.only(left: 12, right: trailing + 6),
-      decoration: BoxDecoration(
-        color: AppTheme.field,
-        borderRadius: AppTheme.corners,
-        border: Border.all(color: AppTheme.border),
+      decoration: const BoxDecoration(
+        color: AppTheme.raised,
+        borderRadius: AppTheme.cardCorners,
       ),
       child: Row(
         children: [

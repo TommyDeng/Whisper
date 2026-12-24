@@ -118,7 +118,6 @@ class _AboutDialogState extends State<_AboutDialog> {
     final autostart = widget.autostart;
     return TermDialog(
       title: '关于耳语',
-      tag: 'ABOUT_',
       width: 400,
       content: Column(
         mainAxisSize: MainAxisSize.min,
@@ -141,8 +140,10 @@ class _AboutDialogState extends State<_AboutDialog> {
                     currentVersion: version,
                     onQuit: widget.onQuitForUpdate,
                   ),
-          const SizedBox(height: 16),
-          const Divider(),
+          if (autostart != null || widget.openLogFolder != null) ...[
+            const SizedBox(height: 16),
+            const Divider(),
+          ],
           if (autostart != null) ...[
             const SizedBox(height: 8),
             AutostartSwitch(autostart: autostart),
@@ -406,7 +407,7 @@ class _UpdateSectionState extends State<UpdateSection> {
             if (_error != null)
               Text(
                 _error!,
-                style: const TextStyle(color: AppTheme.alert, fontSize: 12),
+                style: const TextStyle(color: AppTheme.alertText, fontSize: 12),
               ),
           ],
         );
@@ -499,7 +500,10 @@ class _AutostartSwitchState extends State<AutostartSwitch> {
                 if (_error != null)
                   Text(
                     _error!,
-                    style: const TextStyle(color: AppTheme.alert, fontSize: 12),
+                    style: const TextStyle(
+                      color: AppTheme.alertText,
+                      fontSize: 12,
+                    ),
                   ),
               ],
             ),

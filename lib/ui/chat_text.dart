@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'app_theme.dart';
+import 'term_menu.dart';
 
 /// 文字里的一段：普通文字，或一个链接。
 class TextPiece {
@@ -269,7 +270,7 @@ class _MessageTextState extends State<MessageText> {
   }
 }
 
-/// 终端风格的右键菜单：面板底、细描边，每项悬停变亮；`onPressed` 为 null 的变暗、点不了。
+/// 文字的右键菜单，样子和 [showTermMenu] 弹出的一样；`onPressed` 为 null 的变暗、点不了。
 class TermContextMenu extends StatelessWidget {
   const TermContextMenu({super.key, required this.anchor, required this.items});
 
@@ -293,25 +294,29 @@ class TermContextMenu extends StatelessWidget {
           ),
         ),
         child: Container(
-          constraints: const BoxConstraints(minWidth: 140),
-          padding: const EdgeInsets.symmetric(vertical: 4),
+          constraints: const BoxConstraints(minWidth: 160),
+          padding: const EdgeInsets.symmetric(vertical: 8),
           decoration: const BoxDecoration(
-            color: AppTheme.panel,
+            color: AppTheme.raised,
             borderRadius: AppTheme.corners,
             border: Border.fromBorderSide(BorderSide(color: AppTheme.border)),
             boxShadow: AppTheme.popupShadow,
           ),
-          child: IntrinsicWidth(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final item in items)
-                  _TermMenuItem(
-                    label: item.label ?? '',
-                    onPressed: item.onPressed,
-                  ),
-              ],
+          // 菜单直接挂在最上层，没有 Material 就拿不到主题的字体
+          child: Material(
+            type: MaterialType.transparency,
+            child: IntrinsicWidth(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final item in items)
+                    _TermMenuItem(
+                      label: item.label ?? '',
+                      onPressed: item.onPressed,
+                    ),
+                ],
+              ),
             ),
           ),
         ),
@@ -346,16 +351,14 @@ class _TermMenuItemState extends State<_TermMenuItem> {
         onTap: widget.onPressed,
         child: AnimatedContainer(
           duration: Motion.fast,
-          color: active ? AppTheme.accentSoft : Colors.transparent,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          color: active ? AppTheme.hoverTint : Colors.transparent,
+          height: 36,
+          alignment: Alignment.centerLeft,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Text(
             widget.label,
             style: TextStyle(
-              color: active
-                  ? AppTheme.accent
-                  : enabled
-                  ? AppTheme.text
-                  : AppTheme.text3,
+              color: enabled ? AppTheme.text : AppTheme.text3,
               fontSize: 13.5,
             ),
           ),

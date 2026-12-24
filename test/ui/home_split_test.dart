@@ -152,7 +152,7 @@ void main() {
     expect(find.text('添加联系人'), findsOneWidget);
   });
 
-  testWidgets('头像颜色只分在线和离线，和名字无关', (tester) async {
+  testWidgets('头像颜色都一样，在线的多一个圆点', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.dark,
@@ -169,19 +169,19 @@ void main() {
 
     Color? letter(String text) =>
         tester.widget<Text>(find.text(text)).style?.color;
-    expect(letter('妈'), AppTheme.accent);
-    expect(letter('老'), AppTheme.accent);
-    expect(letter('小'), AppTheme.text3);
-    expect(letter('阿'), AppTheme.text3);
-    expect(ContactMark.foregroundFor(online: true), AppTheme.accent);
-    expect(ContactMark.backgroundFor(online: false), AppTheme.raised);
+    expect(
+      {letter('妈'), letter('老'), letter('小'), letter('阿')},
+      {AppTheme.text2},
+    );
+    // 在线只看右下角的圆点
+    expect(find.byKey(const ValueKey('online-dot')), findsNWidgets(2));
   });
 
   test('主题是深色，主色是荧光绿，警告色是红', () {
     final theme = AppTheme.dark;
     expect(theme.brightness, Brightness.dark);
     expect(theme.colorScheme.primary, const Color(0xFF00F5A0));
-    expect(theme.colorScheme.error, const Color(0xFFFF3B3B));
+    expect(theme.colorScheme.error, AppTheme.alertText);
     expect(theme.scaffoldBackgroundColor, const Color(0xFF05080A));
   });
 }

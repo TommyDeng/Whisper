@@ -499,6 +499,8 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
   }
 
   void _closeChat() {
+    // 让出焦点，回到列表后上下键马上能用
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _selectedId = null);
     unawaited(_loadContacts());
   }
@@ -710,25 +712,18 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  const Flexible(
+                  const Expanded(
                     child: Text(
                       '耳语',
                       overflow: TextOverflow.clip,
                       softWrap: false,
                       style: TextStyle(
                         color: AppTheme.text,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.3,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  const Padding(
-                    padding: EdgeInsets.only(top: 8),
-                    child: TagLabel('WHISPER_'),
-                  ),
-                  const Spacer(),
                   TermIconButton(
                     tooltip: '添加联系人 / 我的邀请码',
                     size: _headerButton,
@@ -758,7 +753,7 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
             builder: (context, unavailable, _) => unavailable
                 ? const _SidebarNotice(
                     icon: Icons.key_off_outlined,
-                    color: AppTheme.alert,
+                    color: AppTheme.alertText,
                     text:
                         '读不到本机的身份密钥，暂时不能收发消息。正在自动重试；'
                         '如果一直这样，先重启电脑再看。',
@@ -780,29 +775,12 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
           if (pendingRequests > 0)
             _SidebarNotice(
               icon: Icons.person_add_outlined,
-              color: AppTheme.accent,
+              color: AppTheme.text,
               background: AppTheme.accentSoft,
               text: '有 $pendingRequests 个配对请求等你处理',
               onTap: _openPairing,
             ),
           Expanded(child: _buildList(selected)),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.shield_outlined,
-                  size: 14,
-                  color: AppTheme.text3,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  'E2EE · X25519',
-                  style: AppTheme.mono(color: AppTheme.text3),
-                ),
-              ],
-            ),
-          ),
         ],
       ),
     );
@@ -882,12 +860,11 @@ class _EmptyState extends StatelessWidget {
           Container(
             width: 56,
             height: 56,
-            decoration: BoxDecoration(
-              color: AppTheme.field,
-              borderRadius: AppTheme.corners,
-              border: Border.all(color: AppTheme.border),
+            decoration: const BoxDecoration(
+              color: AppTheme.raised,
+              shape: BoxShape.circle,
             ),
-            child: Icon(icon, size: 26, color: AppTheme.accent),
+            child: Icon(icon, size: 24, color: AppTheme.text2),
           ),
           const SizedBox(height: 16),
           Text(
@@ -923,9 +900,9 @@ class _UnreadBadge extends StatelessWidget {
     return Container(
       constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
       padding: const EdgeInsets.symmetric(horizontal: 6),
-      decoration: BoxDecoration(
+      decoration: const BoxDecoration(
         color: AppTheme.alert,
-        borderRadius: AppTheme.corners,
+        borderRadius: AppTheme.pill,
       ),
       // 不用 Container 的 alignment：它会把角标撑满整行的高度。
       child: Center(
@@ -935,8 +912,9 @@ class _UnreadBadge extends StatelessWidget {
           label,
           style: const TextStyle(
             color: AppTheme.onAlert,
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            fontFeatures: AppTheme.tabularFigures,
           ),
         ),
       ),
@@ -962,37 +940,43 @@ class _SidebarNotice extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final onTap = this.onTap;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: background,
-            borderRadius: AppTheme.corners,
-          ),
-          child: Row(
-            children: [
-              Icon(icon, size: 16, color: color),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  text,
-                  style: TextStyle(
-                    color: color,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-              if (onTap != null)
-                Icon(Icons.chevron_right, size: 18, color: color),
-            ],
-          ),
-        ),
-      ),
+      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+      child: onTap == null
+          ? _content(const {})
+          : Pressable(
+              onPressed: onTap,
+              scale: Motion.widePressedScale,
+              builder: (context, states) => _content(states),
+            ),
     );
   }
+
+  Widget _content(Set<WidgetState> states) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    decoration: BoxDecoration(
+      color: solidTint(background, states),
+      borderRadius: AppTheme.corners,
+    ),
+    child: Row(
+      children: [
+        Icon(icon, size: 16, color: color),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            text,
+            style: TextStyle(
+              color: color,
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              height: 1.5,
+            ),
+          ),
+        ),
+        if (onTap != null) Icon(Icons.chevron_right, size: 18, color: color),
+      ],
+    ),
+  );
 }

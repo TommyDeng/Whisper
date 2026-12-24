@@ -2,6 +2,7 @@
 library;
 
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -40,7 +41,6 @@ Future<bool?> showSafetyCodeDialog(
     context: context,
     builder: (context) => TermDialog(
       title: '安全码',
-      tag: 'VERIFY_',
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -95,6 +95,15 @@ Future<bool?> showSafetyCodeDialog(
   );
 }
 
+/// 每行 4 组，两边屏幕上的排法一样，念的时候不会串行。
+String formatSafetyCode(String code) {
+  final groups = code.split(' ');
+  return [
+    for (var i = 0; i < groups.length; i += 4)
+      groups.sublist(i, math.min(i + 4, groups.length)).join(' '),
+  ].join('\n');
+}
+
 /// 安全码那一块等宽大字：待核对是黄色，核对过是正文色。
 class SafetyCodeBox extends StatelessWidget {
   const SafetyCodeBox({super.key, required this.code, required this.verified});
@@ -111,7 +120,7 @@ class SafetyCodeBox extends StatelessWidget {
         borderRadius: AppTheme.corners,
       ),
       child: SelectableText(
-        code,
+        formatSafetyCode(code),
         textAlign: TextAlign.center,
         style: AppTheme.mono(
           color: verified ? AppTheme.text : AppTheme.amber,

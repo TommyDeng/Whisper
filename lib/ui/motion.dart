@@ -2,8 +2,8 @@
 ///
 /// 全应用的按钮都走这里的两套外观：
 /// - Material 按钮（Filled / Outlined / Text）由 [AppTheme] 的 ButtonStyle 调 [ButtonSkin]；
-/// - 图标按钮用 [TermIconButton] 和 [SquareIconButton]，底下都是 [Pressable]。
-/// 两套的手感一样：悬停变亮、按下缩小一点、松开弹回。
+/// - 图标按钮用 [TermIconButton] 和 [RoundIconButton]，底下都是 [Pressable]。
+/// 两套的手感一样：悬停变亮、按下缩小一点、松开弹回；键盘停在上面时外面有一圈焦点框。
 library;
 
 import 'dart:async';
@@ -26,11 +26,70 @@ abstract final class Motion {
 
   static const Curve curve = Curves.easeOutCubic;
 
-  /// 按下时缩到多大。
+  /// 图标按钮按下时缩到多大。
   static const double pressedScale = 0.94;
+
+  /// 宽的（有字的按钮、图片、卡片）缩得少一点，边上移动的距离才差不多。
+  static const double widePressedScale = 0.97;
 
   /// 按下状态至少保持这么久，快速点击也能看到「按下去再弹起来」。
   static const Duration minPress = Duration(milliseconds: 90);
+}
+
+/// 实心底色随悬停提亮、按下压暗。
+Color solidTint(Color color, Set<WidgetState> states) =>
+    states.contains(WidgetState.pressed)
+    ? Color.lerp(color, Colors.black, 0.18)!
+    : states.contains(WidgetState.hovered)
+    ? Color.lerp(color, Colors.white, 0.18)!
+    : color;
+
+/// 键盘焦点框：[child] 外面隔一点的一圈主色线。画在外面，不占地方。
+class FocusRing extends StatelessWidget {
+  const FocusRing({
+    super.key,
+    required this.visible,
+    required this.corners,
+    required this.child,
+  });
+
+  final bool visible;
+
+  /// [child] 自己的圆角。
+  final BorderRadius corners;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      foregroundPainter: visible ? _RingPainter(corners) : null,
+      child: child,
+    );
+  }
+}
+
+class _RingPainter extends CustomPainter {
+  const _RingPainter(this.corners);
+
+  final BorderRadius corners;
+
+  static const double _gap = 2;
+  static const double _width = 2;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.drawRRect(
+      corners.toRRect(Offset.zero & size).inflate(_gap + _width / 2),
+      Paint()
+        ..color = AppTheme.accent
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = _width,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_RingPainter oldDelegate) =>
+      oldDelegate.corners != corners;
 }
 
 /// Material 按钮的外观：底色、描边、按下缩放。
@@ -42,64 +101,48 @@ class ButtonSkin extends StatelessWidget {
     super.key,
     required this.states,
     required this.fill,
-    required this.side,
     required this.child,
   });
 
   final Set<WidgetState> states;
 
-  /// 平时的底色；透明表示描边按钮。
-  final Color fill;
-  final Color side;
+  /// 平时的底色；null 表示描边按钮。
+  final Color? fill;
   final Widget? child;
 
   @override
   Widget build(BuildContext context) {
     final disabled = states.contains(WidgetState.disabled);
     final pressed = !disabled && states.contains(WidgetState.pressed);
-    final hovered =
-        !disabled &&
-        (states.contains(WidgetState.hovered) ||
-            states.contains(WidgetState.focused));
-    final outlined = fill.a == 0;
-
+    final hovered = !disabled && states.contains(WidgetState.hovered);
+    final fill = this.fill;
     final Color background;
-    final Color border;
-    if (disabled) {
-      background = outlined ? Colors.transparent : AppTheme.raised;
-      border = AppTheme.divider;
-    } else if (outlined) {
-      // 描边按钮：悬停时铺一层描边色的淡底，按下再深一点。
-      final tint = side == AppTheme.border ? AppTheme.text2 : side;
-      background = pressed
-          ? tint.withValues(alpha: 0.20)
-          : hovered
-          ? tint.withValues(alpha: 0.10)
-          : Colors.transparent;
-      border = hovered || pressed ? tint : side;
+    if (fill != null) {
+      background = disabled ? AppTheme.raised : solidTint(fill, states);
     } else {
-      // 实心按钮：悬停提亮，按下压暗。
       background = pressed
-          ? Color.lerp(fill, Colors.black, 0.18)!
+          ? AppTheme.pressTint
           : hovered
-          ? Color.lerp(fill, Colors.white, 0.18)!
-          : fill;
-      border = background;
+          ? AppTheme.hoverTint
+          : Colors.transparent;
     }
-
     return AnimatedScale(
-      scale: pressed ? Motion.pressedScale : 1,
+      scale: pressed ? Motion.widePressedScale : 1,
       duration: Motion.fast,
       curve: Motion.curve,
-      child: AnimatedContainer(
-        duration: Motion.fast,
-        curve: Motion.curve,
-        decoration: BoxDecoration(
-          color: background,
-          borderRadius: AppTheme.corners,
-          border: Border.all(color: border),
+      child: FocusRing(
+        visible: !disabled && states.contains(WidgetState.focused),
+        corners: AppTheme.corners,
+        child: AnimatedContainer(
+          duration: Motion.fast,
+          curve: Motion.curve,
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: AppTheme.corners,
+            border: fill == null ? Border.all(color: AppTheme.border) : null,
+          ),
+          child: child,
         ),
-        child: child,
       ),
     );
   }
@@ -114,10 +157,18 @@ class Pressable extends StatefulWidget {
     required this.onPressed,
     required this.builder,
     this.onSecondaryTapUp,
+    this.scale = Motion.pressedScale,
+    this.focusCorners = AppTheme.corners,
   });
 
   final VoidCallback? onPressed;
   final GestureTapUpCallback? onSecondaryTapUp;
+
+  /// 按下时缩到多大。
+  final double scale;
+
+  /// 焦点框的圆角，和外观一致。
+  final BorderRadius focusCorners;
 
   /// 按状态画外观；状态里可能有 hovered、pressed、focused、disabled。
   final Widget Function(BuildContext context, Set<WidgetState> states) builder;
@@ -216,12 +267,14 @@ class _PressableState extends State<Pressable> {
           onTap: widget.onPressed,
           onSecondaryTapUp: widget.onSecondaryTapUp,
           child: AnimatedScale(
-            scale: states.contains(WidgetState.pressed)
-                ? Motion.pressedScale
-                : 1,
+            scale: states.contains(WidgetState.pressed) ? widget.scale : 1,
             duration: Motion.fast,
             curve: Motion.curve,
-            child: widget.builder(context, states),
+            child: FocusRing(
+              visible: states.contains(WidgetState.focused),
+              corners: widget.focusCorners,
+              child: widget.builder(context, states),
+            ),
           ),
         ),
       ),
@@ -267,7 +320,6 @@ class TermIconButton extends StatelessWidget {
           final disabled = states.contains(WidgetState.disabled);
           final active =
               states.contains(WidgetState.hovered) ||
-              states.contains(WidgetState.focused) ||
               states.contains(WidgetState.pressed);
           final Color fg = disabled
               ? AppTheme.text3
@@ -282,14 +334,11 @@ class TermIconButton extends StatelessWidget {
             height: size,
             decoration: BoxDecoration(
               color: states.contains(WidgetState.pressed)
-                  ? AppTheme.accentSoft
+                  ? AppTheme.pressTint
                   : active
-                  ? AppTheme.hover
+                  ? AppTheme.hoverTint
                   : Colors.transparent,
               borderRadius: AppTheme.corners,
-              border: Border.all(
-                color: active ? AppTheme.border : Colors.transparent,
-              ),
             ),
             child: Center(
               child: TweenAnimationBuilder<Color?>(
@@ -306,7 +355,7 @@ class TermIconButton extends StatelessWidget {
   }
 }
 
-/// 弹出终端风格的对话框：淡入、从略小放大到原大、略微上移。
+/// 弹出对话框：淡入、从略小放大到原大、略微上移。
 ///
 /// 用法和 [showDialog] 一样；所有对话框都走这里，进出场动作统一。
 Future<T?> showTermDialog<T>({
@@ -424,12 +473,17 @@ class PaneSwitcher extends StatelessWidget {
       duration: Motion.slide,
       switchInCurve: Motion.curve,
       switchOutCurve: Curves.easeInCubic,
-      // 旧内容直接叠在下面淡出，不和新内容抢位置。
+      // 旧内容直接叠在下面淡出，不和新内容抢位置。外面那层始终都在、key 不变：
+      // 只给旧的加一层，它就会被重建一次，丢掉滚动位置，还会把焦点抢回去。
       layoutBuilder: (current, previous) => Stack(
         fit: StackFit.expand,
         children: [
-          for (final old in previous) IgnorePointer(child: old),
-          ?current,
+          for (final pane in [...previous, ?current])
+            IgnorePointer(
+              key: pane.key,
+              ignoring: pane != current,
+              child: pane,
+            ),
         ],
       ),
       transitionBuilder: (child, animation) => FadeTransition(

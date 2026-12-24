@@ -180,7 +180,6 @@ Future<bool> confirmRelaySend(
       context: context,
       builder: (context) => TermDialog(
         title: kRelayUnavailableTitle,
-        tag: 'CONFIRM_',
         width: 400,
         content: Text(
           relayUnavailableBody(
@@ -240,13 +239,12 @@ class FileQueuedTile extends StatelessWidget {
         ? '对方正在传别的文件，稍后自动再试'
         : '排队中';
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 6, 20, 0),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
       child: Container(
-        padding: const EdgeInsets.fromLTRB(12, 2, 10, 2),
+        padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
         decoration: BoxDecoration(
-          color: AppTheme.field,
-          borderRadius: AppTheme.corners,
-          border: Border.all(color: AppTheme.divider),
+          color: AppTheme.raised,
+          borderRadius: AppTheme.cardCorners,
         ),
         child: Row(
           children: [
@@ -261,7 +259,7 @@ class FileQueuedTile extends StatelessWidget {
             ),
             TextButton(
               onPressed: onCancel,
-              style: _compact(AppTheme.plainButton),
+              style: _compact(AppTheme.secondaryButton),
               child: const Text('取消'),
             ),
           ],
@@ -296,17 +294,14 @@ class FileUploadTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final failed = error != null;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: failed ? AppTheme.alertSoft : AppTheme.field,
-          borderRadius: AppTheme.corners,
-          border: Border.all(
-            color: failed ? AppTheme.alertBorder : AppTheme.border,
-          ),
+          color: failed ? AppTheme.alertSoft : AppTheme.raised,
+          borderRadius: AppTheme.cardCorners,
         ),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
+          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -315,7 +310,7 @@ class FileUploadTile extends StatelessWidget {
                   Icon(
                     failed ? Icons.error_outline : Icons.upload_outlined,
                     size: 16,
-                    color: failed ? AppTheme.alert : AppTheme.accent,
+                    color: failed ? AppTheme.alertText : AppTheme.text2,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -323,14 +318,14 @@ class FileUploadTile extends StatelessWidget {
                       failed ? '发送失败：$name' : '正在发送 $name',
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: failed ? AppTheme.alert : AppTheme.text,
+                        color: failed ? AppTheme.alertText : AppTheme.text,
                         fontSize: 13,
                       ),
                     ),
                   ),
                   TextButton(
                     onPressed: onCancel,
-                    style: _compact(AppTheme.plainButton),
+                    style: _compact(AppTheme.secondaryButton),
                     child: Text(failed ? '关闭' : '取消'),
                   ),
                 ],
@@ -340,7 +335,10 @@ class FileUploadTile extends StatelessWidget {
                   padding: const EdgeInsets.only(right: 8, bottom: 4),
                   child: Text(
                     fileTransferErrorText(error),
-                    style: const TextStyle(color: AppTheme.alert, fontSize: 12),
+                    style: const TextStyle(
+                      color: AppTheme.alertText,
+                      fontSize: 12,
+                    ),
                   ),
                 )
               else ...[
@@ -354,11 +352,7 @@ class FileUploadTile extends StatelessWidget {
                   ),
                 Padding(
                   padding: const EdgeInsets.only(right: 8, top: 4, bottom: 4),
-                  child: _ProgressLine(
-                    progress: progress,
-                    total: total,
-                    color: AppTheme.accent,
-                  ),
+                  child: _ProgressLine(progress: progress, total: total),
                 ),
               ],
             ],
@@ -438,7 +432,6 @@ class FileMessageBody extends StatelessWidget {
       return ChatImageThumb(
         path: localPath!,
         name: name,
-        textColor: fg,
         busy: busy,
         onOpen: onViewImage,
         onCopy: onCopyImage,
@@ -467,14 +460,14 @@ class FileMessageBody extends StatelessWidget {
             Container(
               width: 36,
               height: 36,
-              decoration: const BoxDecoration(
-                color: AppTheme.accentSoft,
+              decoration: BoxDecoration(
+                color: isSent ? AppTheme.accentSoft : AppTheme.field,
                 borderRadius: AppTheme.corners,
               ),
               child: Icon(
                 video ? Icons.movie_outlined : Icons.insert_drive_file_outlined,
                 size: 18,
-                color: AppTheme.accent,
+                color: isSent ? AppTheme.sentText : AppTheme.text2,
               ),
             ),
             const SizedBox(width: 12),
@@ -492,10 +485,7 @@ class FileMessageBody extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 2),
-                  Text(
-                    formatFileSize(size),
-                    style: AppTheme.mono(color: muted),
-                  ),
+                  Text(formatFileSize(size), style: _sizeStyle),
                 ],
               ),
             ),
@@ -506,14 +496,14 @@ class FileMessageBody extends StatelessWidget {
           _ProgressLine(
             progress: downloadProgress ?? const AlwaysStoppedAnimation(0),
             total: downloadTotal!,
-            color: AppTheme.accent,
           ),
           const SizedBox(height: 4),
           Align(
             alignment: Alignment.centerLeft,
+            widthFactor: 1,
             child: TextButton(
               onPressed: onCancelDownload,
-              style: _compact(AppTheme.plainButton),
+              style: _compact(AppTheme.secondaryButton),
               child: const Text('取消'),
             ),
           ),
@@ -521,7 +511,7 @@ class FileMessageBody extends StatelessWidget {
           const SizedBox(height: 6),
           Text(
             fileTransferErrorText(downloadError),
-            style: const TextStyle(color: AppTheme.alert, fontSize: 12),
+            style: const TextStyle(color: AppTheme.alertText, fontSize: 12),
           ),
           const SizedBox(height: 2),
           if (!isDirect)
@@ -546,7 +536,7 @@ class FileMessageBody extends StatelessWidget {
                   padding: const EdgeInsets.only(top: 6),
                   child: TextButton(
                     onPressed: onDismiss,
-                    style: _compact(AppTheme.plainButton),
+                    style: _compact(AppTheme.secondaryButton),
                     child: const Text('关闭'),
                   ),
                 ),
@@ -585,6 +575,7 @@ class FileMessageBody extends StatelessWidget {
           const SizedBox(height: 6),
           Align(
             alignment: Alignment.centerLeft,
+            widthFactor: 1,
             child: TextButton(
               onPressed: onDownload,
               style: _compact(AppTheme.primaryButton),
@@ -627,75 +618,58 @@ class VideoMessageCard extends StatelessWidget {
       waitDuration: const Duration(milliseconds: 800),
       child: Pressable(
         onPressed: onPlay,
+        scale: Motion.widePressedScale,
+        focusCorners: AppTheme.cardCorners,
         onSecondaryTapUp: (details) =>
             showTermMenu(context, details.globalPosition & Size.zero, [
               TermMenuItem('播放', onPlay),
               if (onReveal != null) TermMenuItem('打开所在位置', onReveal!),
             ]),
         builder: (context, states) {
-          final active =
-              states.contains(WidgetState.hovered) ||
-              states.contains(WidgetState.focused);
-          return SizedBox(
+          return Container(
             width: width,
+            padding: const EdgeInsets.all(8),
+            decoration: const BoxDecoration(
+              color: AppTheme.raised,
+              borderRadius: AppTheme.cardCorners,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: [
                 AspectRatio(
                   aspectRatio: 16 / 9,
-                  child: AnimatedContainer(
-                    duration: Motion.fast,
-                    decoration: BoxDecoration(
+                  child: DecoratedBox(
+                    decoration: const BoxDecoration(
                       color: AppTheme.bg,
-                      borderRadius: AppTheme.corners,
-                      border: Border.all(
-                        color: active ? AppTheme.accent : AppTheme.border,
-                      ),
+                      borderRadius: AppTheme.innerCorners,
                     ),
-                    child: Stack(
-                      children: [
-                        const Positioned(
-                          left: 10,
-                          top: 8,
-                          child: TagLabel('VIDEO_', color: AppTheme.text3),
+                    child: Center(
+                      child: AnimatedContainer(
+                        duration: Motion.fast,
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: solidTint(AppTheme.border, states),
+                          shape: BoxShape.circle,
                         ),
-                        Center(
-                          child: AnimatedContainer(
-                            duration: Motion.fast,
-                            width: 48,
-                            height: 48,
-                            decoration: BoxDecoration(
-                              color: active
-                                  ? AppTheme.accent
-                                  : AppTheme.accentSoft,
-                              borderRadius: AppTheme.corners,
-                              border: Border.all(color: AppTheme.accent),
-                              boxShadow: active ? AppTheme.glow : null,
-                            ),
-                            child: busy
-                                ? Center(
-                                    child: BusySpinner(
-                                      size: 20,
-                                      color: active
-                                          ? AppTheme.onAccent
-                                          : AppTheme.accent,
-                                    ),
-                                  )
-                                : Icon(
-                                    Icons.play_arrow_rounded,
-                                    size: 30,
-                                    color: active
-                                        ? AppTheme.onAccent
-                                        : AppTheme.accent,
-                                  ),
-                          ),
-                        ),
-                      ],
+                        child: busy
+                            ? const Center(
+                                child: BusySpinner(
+                                  size: 20,
+                                  color: AppTheme.text,
+                                ),
+                              )
+                            : const Icon(
+                                Icons.play_arrow_rounded,
+                                size: 28,
+                                color: AppTheme.text,
+                              ),
+                      ),
                     ),
                   ),
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
@@ -709,7 +683,7 @@ class VideoMessageCard extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    Text(formatFileSize(size), style: AppTheme.mono()),
+                    Text(formatFileSize(size), style: _sizeStyle),
                   ],
                 ),
               ],
@@ -765,17 +739,14 @@ class FileIncomingTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final failed = error != null;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
       child: DecoratedBox(
         decoration: BoxDecoration(
-          color: failed ? AppTheme.alertSoft : AppTheme.field,
-          borderRadius: AppTheme.corners,
-          border: Border.all(
-            color: failed ? AppTheme.alertBorder : AppTheme.border,
-          ),
+          color: failed ? AppTheme.alertSoft : AppTheme.raised,
+          borderRadius: AppTheme.cardCorners,
         ),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
+          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -784,7 +755,7 @@ class FileIncomingTile extends StatelessWidget {
                   Icon(
                     failed ? Icons.error_outline : Icons.download_outlined,
                     size: 16,
-                    color: failed ? AppTheme.alert : AppTheme.accent,
+                    color: failed ? AppTheme.alertText : AppTheme.text2,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
@@ -794,7 +765,7 @@ class FileIncomingTile extends StatelessWidget {
                           : '收到文件 $name（${formatFileSize(size)}）',
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: failed ? AppTheme.alert : AppTheme.text,
+                        color: failed ? AppTheme.alertText : AppTheme.text,
                         fontSize: 13,
                       ),
                     ),
@@ -802,7 +773,7 @@ class FileIncomingTile extends StatelessWidget {
                   if (needsAccept) ...[
                     TextButton(
                       onPressed: onDecline,
-                      style: _compact(AppTheme.dangerButton),
+                      style: _compact(AppTheme.secondaryButton),
                       child: const Text('拒绝'),
                     ),
                     const SizedBox(width: 8),
@@ -814,7 +785,7 @@ class FileIncomingTile extends StatelessWidget {
                   ] else
                     TextButton(
                       onPressed: onCancel,
-                      style: _compact(AppTheme.plainButton),
+                      style: _compact(AppTheme.secondaryButton),
                       child: Text(failed ? '关闭' : '取消'),
                     ),
                 ],
@@ -824,7 +795,10 @@ class FileIncomingTile extends StatelessWidget {
                   padding: const EdgeInsets.only(right: 8, bottom: 4),
                   child: Text(
                     fileTransferErrorText(error),
-                    style: const TextStyle(color: AppTheme.alert, fontSize: 12),
+                    style: const TextStyle(
+                      color: AppTheme.alertText,
+                      fontSize: 12,
+                    ),
                   ),
                 )
               else if (needsAccept)
@@ -838,11 +812,7 @@ class FileIncomingTile extends StatelessWidget {
               else
                 Padding(
                   padding: const EdgeInsets.only(right: 8, top: 4, bottom: 4),
-                  child: _ProgressLine(
-                    progress: progress,
-                    total: total,
-                    color: AppTheme.accent,
-                  ),
+                  child: _ProgressLine(progress: progress, total: total),
                 ),
             ],
           ),
@@ -853,15 +823,10 @@ class FileIncomingTile extends StatelessWidget {
 }
 
 class _ProgressLine extends StatelessWidget {
-  const _ProgressLine({
-    required this.progress,
-    required this.total,
-    required this.color,
-  });
+  const _ProgressLine({required this.progress, required this.total});
 
   final ValueListenable<int> progress;
   final int total;
-  final Color color;
 
   @override
   Widget build(BuildContext context) {
@@ -871,14 +836,13 @@ class _ProgressLine extends StatelessWidget {
         builder: (context, done, _) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            GlowProgress(
+            ThinProgress(
               value: total <= 0 ? 0.0 : (done / total).clamp(0.0, 1.0),
-              color: color,
             ),
-            const SizedBox(height: 5),
+            const SizedBox(height: 4),
             Text(
               '${formatFileSize(done)} / ${formatFileSize(total)}',
-              style: AppTheme.mono(size: 11),
+              style: _sizeStyle,
             ),
           ],
         ),
@@ -886,6 +850,13 @@ class _ProgressLine extends StatelessWidget {
     );
   }
 }
+
+/// 文件大小和进度。
+const TextStyle _sizeStyle = TextStyle(
+  color: AppTheme.text2,
+  fontSize: 12,
+  fontFeatures: AppTheme.tabularFigures,
+);
 
 /// 卡片里的小号按钮：样式跟 [base] 走，只是矮一点、窄一点。
 ButtonStyle _compact(ButtonStyle base) => base.copyWith(

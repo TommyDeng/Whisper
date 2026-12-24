@@ -46,11 +46,7 @@ void main() {
   Future<void> Function()? onClear;
 
   setUp(() {
-    contacts = [
-      _contact('a', '妈妈'),
-      _contact('b', '老爸'),
-      _contact('c', '小姨'),
-    ];
+    contacts = [_contact('a', '妈妈'), _contact('b', '老爸'), _contact('c', '小姨')];
     updates = StreamController.broadcast();
     loads = 0;
     chatBuilds = 0;
@@ -64,6 +60,7 @@ void main() {
   Future<void> pumpHome(
     WidgetTester tester, {
     Size size = const Size(1000, 720),
+    Widget Function(Contact contact, VoidCallback? onBack)? chatBuilder,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -93,7 +90,8 @@ void main() {
             ];
           },
           clearAllData: () async => onClear?.call(),
-          chatBuilder: (contact, _) => _Chat(contact, () => chatBuilds++),
+          chatBuilder:
+              chatBuilder ?? (contact, _) => _Chat(contact, () => chatBuilds++),
         ),
       ),
     );
@@ -166,6 +164,50 @@ void main() {
       expect(item(tester, '老爸').selected, isTrue);
     });
 
+    for (final (name, size) in [
+      ('分栏', const Size(1000, 720)),
+      ('单栏', const Size(480, 560)),
+    ]) {
+      testWidgets('$name时点开聊天，输入框拿到焦点', (tester) async {
+        final input = FocusNode();
+        addTearDown(input.dispose);
+        await pumpHome(
+          tester,
+          size: size,
+          chatBuilder: (contact, _) =>
+              Material(child: TextField(focusNode: input, autofocus: true)),
+        );
+        await tester.tap(row('老爸'));
+        await tester.pumpAndSettle();
+        expect(input.hasFocus, isTrue);
+      });
+    }
+
+    testWidgets('单栏时从聊天返回，上下键马上能用', (tester) async {
+      await pumpHome(
+        tester,
+        size: const Size(480, 560),
+        chatBuilder: (contact, onBack) => Material(
+          child: TextField(
+            autofocus: true,
+            decoration: InputDecoration(
+              suffixIcon: TextButton(
+                onPressed: onBack,
+                child: const Text('返回'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(row('老爸'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('返回'));
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.pump();
+      expect(item(tester, '妈妈').focused, isTrue);
+    });
+
     testWidgets('Tab 走到列表时看得见焦点；人多时跟着滚动', (tester) async {
       contacts = [for (var i = 0; i < 40; i++) _contact('$i', '联系人$i')];
       await pumpHome(tester);
@@ -180,14 +222,14 @@ void main() {
       await tester.pump();
       expect(item(tester, '联系人39').focused, isTrue);
       final list = tester.getRect(find.byType(ContactListView));
-      expect(tester.getRect(row('联系人39')).bottom, lessThanOrEqualTo(list.bottom));
+      expect(
+        tester.getRect(row('联系人39')).bottom,
+        lessThanOrEqualTo(list.bottom),
+      );
     });
 
     for (final (name, open) in <(String, Future<void> Function(WidgetTester))>[
-      (
-        '菜单键',
-        (tester) => tester.sendKeyEvent(LogicalKeyboardKey.contextMenu),
-      ),
+      ('菜单键', (tester) => tester.sendKeyEvent(LogicalKeyboardKey.contextMenu)),
       (
         'Shift+F10',
         (tester) async {

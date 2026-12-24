@@ -29,6 +29,10 @@ Future<void> showTermMenu(
   final chosen = await showMenu<TermMenuItem>(
     context: context,
     constraints: const BoxConstraints(minWidth: 160),
+    popUpAnimationStyle: const AnimationStyle(
+      duration: Motion.slide,
+      reverseDuration: Motion.fast,
+    ),
     position: RelativeRect.fromLTRB(
       anchor.left,
       anchor.bottom,
@@ -42,7 +46,9 @@ Future<void> showTermMenu(
           height: 36,
           child: Text(
             item.label,
-            style: item.danger ? const TextStyle(color: AppTheme.alert) : null,
+            style: item.danger
+                ? const TextStyle(color: AppTheme.alertText)
+                : null,
           ),
         ),
     ],

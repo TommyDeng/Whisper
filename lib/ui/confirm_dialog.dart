@@ -78,7 +78,6 @@ class _ConfirmDialogState extends State<_ConfirmDialog> {
           canPop: !running,
           child: TermDialog(
             title: widget.title,
-            tag: widget.danger ? 'DANGER_' : 'CONFIRM_',
             width: 400,
             closable: !running,
             content: Text(widget.body),

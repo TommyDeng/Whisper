@@ -11,6 +11,7 @@ import '../app_services.dart';
 import '../storage/settings_store.dart';
 import '../ui/app_theme.dart';
 import '../ui/busy_action.dart';
+import '../ui/safety_code_dialog.dart';
 import 'invitation_code.dart';
 import 'pairing_flow.dart';
 import 'pairing_manager.dart';
@@ -223,7 +224,6 @@ class _PairingPageState extends State<PairingPage> {
     // TermDialog 不算固有宽度，二维码控件才放得进去。
     return TermDialog(
       title: '添加联系人',
-      tag: 'PAIR_',
       content: _buildBody(context),
       actions: [
         TextButton(
@@ -251,8 +251,6 @@ class _PairingPageState extends State<PairingPage> {
             hintText: '配对时显示给对方（可留空）',
             counterText: '',
             isDense: true,
-            prefixIcon: _prompt(),
-            prefixIconConstraints: const BoxConstraints(),
           ),
           onEditingComplete: () {
             unawaited(_saveName());
@@ -263,16 +261,7 @@ class _PairingPageState extends State<PairingPage> {
         _section('让对方添加我'),
         _buildInvitation(),
         const SizedBox(height: 20),
-        const Row(
-          children: [
-            Expanded(child: Divider()),
-            Padding(
-              padding: EdgeInsets.symmetric(horizontal: 10),
-              child: TagLabel('// 添加对方', color: AppTheme.text3),
-            ),
-            Expanded(child: Divider()),
-          ],
-        ),
+        const Divider(),
         _section('输入对方的邀请码', top: 16),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -287,8 +276,6 @@ class _PairingPageState extends State<PairingPage> {
                   isDense: true,
                   errorText: _joinError,
                   errorMaxLines: 2,
-                  prefixIcon: _prompt(),
-                  prefixIconConstraints: const BoxConstraints(),
                   suffixIcon: BusyIconButton(
                     tooltip: '粘贴邀请码',
                     icon: Icons.content_paste,
@@ -296,6 +283,11 @@ class _PairingPageState extends State<PairingPage> {
                     size: 32,
                     system: true,
                     onRun: _paste,
+                  ),
+                  // 不撑高输入框，和旁边的按钮一样高
+                  suffixIconConstraints: const BoxConstraints(
+                    minWidth: 40,
+                    minHeight: 32,
                   ),
                 ),
                 onSubmitted: (_) => unawaited(_busy.of('join').run(_join)),
@@ -320,19 +312,6 @@ class _PairingPageState extends State<PairingPage> {
     );
   }
 
-  /// 输入框开头的终端提示符。
-  Widget _prompt() => Padding(
-    padding: const EdgeInsets.only(left: 12, right: 8),
-    child: Text(
-      '>',
-      style: AppTheme.mono(
-        color: AppTheme.accent,
-        size: 14,
-        weight: FontWeight.w600,
-      ),
-    ),
-  );
-
   Widget _section(String title, {bool first = false, double top = 20}) =>
       Padding(
         padding: EdgeInsets.only(top: first ? 0 : top, bottom: 8),
@@ -351,23 +330,16 @@ class _PairingPageState extends State<PairingPage> {
     final busy = _busy.of('request-${request.inviteId}');
     return Container(
       margin: const EdgeInsets.only(bottom: 20),
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppTheme.field,
-        borderRadius: AppTheme.corners,
-        border: Border.all(color: AppTheme.amber),
+        color: AppTheme.raised,
+        borderRadius: AppTheme.cardCorners,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
-              ContactMark(
-                name: request.name,
-                online: true,
-                ring: AppTheme.field,
-              ),
-              const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -391,23 +363,15 @@ class _PairingPageState extends State<PairingPage> {
             ],
           ),
           const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppTheme.panel,
-              borderRadius: AppTheme.corners,
-              border: Border.all(color: AppTheme.border),
-            ),
-            child: SelectableText(
-              request.safetyCode,
-              textAlign: TextAlign.center,
-              style: AppTheme.mono(
-                color: AppTheme.amber,
-                size: 15,
-                weight: FontWeight.w600,
-                letterSpacing: 1.5,
-                height: 1.6,
-              ),
+          SelectableText(
+            formatSafetyCode(request.safetyCode),
+            textAlign: TextAlign.center,
+            style: AppTheme.mono(
+              color: AppTheme.amber,
+              size: 15,
+              weight: FontWeight.w600,
+              letterSpacing: 1.5,
+              height: 1.6,
             ),
           ),
           const SizedBox(height: 12),
@@ -420,12 +384,11 @@ class _PairingPageState extends State<PairingPage> {
                 onRun: () =>
                     _decide(() async => _manager.reject(request.inviteId)),
                 builder: (context, onPressed, busy) => TextButton(
-                  style: AppTheme.dangerButton,
                   onPressed: onPressed,
                   child: BusyLabel('拒绝', busy: busy),
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               BusyAction(
                 controller: busy,
                 tag: _approveTag,
@@ -450,20 +413,15 @@ class _PairingPageState extends State<PairingPage> {
       _ => '处理中…',
     };
     return Container(
-      margin: const EdgeInsets.only(top: 10),
-      padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
-      decoration: BoxDecoration(
-        color: AppTheme.field,
-        borderRadius: AppTheme.corners,
-        border: Border.all(color: AppTheme.border),
+      margin: const EdgeInsets.only(top: 12),
+      padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+      decoration: const BoxDecoration(
+        color: AppTheme.raised,
+        borderRadius: AppTheme.cardCorners,
       ),
       child: Row(
         children: [
-          const SizedBox(
-            width: 14,
-            height: 14,
-            child: CircularProgressIndicator(strokeWidth: 2),
-          ),
+          const BusySpinner(size: 14, color: AppTheme.text2),
           const SizedBox(width: 12),
           Expanded(
             child: Text(
@@ -494,18 +452,21 @@ class _PairingPageState extends State<PairingPage> {
       // 二维码要深色码点配浅底，扫码的设备才认得出。
       _qr = RepaintBoundary(
         key: ValueKey(code),
-        child: QrImageView(
-          data: code,
-          size: _qrSize,
-          padding: const EdgeInsets.all(10),
-          backgroundColor: AppTheme.textBright,
-          eyeStyle: const QrEyeStyle(
-            eyeShape: QrEyeShape.square,
-            color: AppTheme.bg,
-          ),
-          dataModuleStyle: const QrDataModuleStyle(
-            dataModuleShape: QrDataModuleShape.square,
-            color: AppTheme.bg,
+        child: ClipRRect(
+          borderRadius: AppTheme.corners,
+          child: QrImageView(
+            data: code,
+            size: _qrSize,
+            padding: const EdgeInsets.all(10),
+            backgroundColor: AppTheme.textBright,
+            eyeStyle: const QrEyeStyle(
+              eyeShape: QrEyeShape.square,
+              color: AppTheme.bg,
+            ),
+            dataModuleStyle: const QrDataModuleStyle(
+              dataModuleShape: QrDataModuleShape.square,
+              color: AppTheme.bg,
+            ),
           ),
         ),
       );
@@ -517,7 +478,7 @@ class _PairingPageState extends State<PairingPage> {
 
   /// 邀请码文本的样式；生成前用同样长度的占位文字撑住高度，生成后对话框不跳。
   static final TextStyle _codeStyle = AppTheme.mono(
-    color: AppTheme.accent,
+    color: AppTheme.text,
     size: 12.5,
     weight: FontWeight.w500,
     height: 1.5,
@@ -544,7 +505,7 @@ class _PairingPageState extends State<PairingPage> {
                       style: TextStyle(color: AppTheme.text2, fontSize: 14),
                     )
                   : _invitationError == null
-                  ? const CircularProgressIndicator(strokeWidth: 2)
+                  ? const BusySpinner(size: 24, color: AppTheme.text2)
                   : BusyAction(
                       onRun: _loadInvitation,
                       builder: (context, onPressed, busy) => TextButton(
@@ -562,12 +523,10 @@ class _PairingPageState extends State<PairingPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: AppTheme.accentSoft,
-            borderRadius: AppTheme.corners,
-            border: Border.all(color: AppTheme.accent),
-            boxShadow: AppTheme.glow,
+          padding: const EdgeInsets.all(16),
+          decoration: const BoxDecoration(
+            color: AppTheme.field,
+            borderRadius: AppTheme.cardCorners,
           ),
           child: Column(
             children: [

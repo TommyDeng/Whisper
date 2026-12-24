@@ -319,7 +319,10 @@ void main() {
       final paste = find.byTooltip('粘贴邀请码');
       await tester.tap(paste);
       await tester.pump();
-      expect(find.byType(BusySpinner), findsOneWidget);
+      expect(
+        spinner(find.widgetWithIcon(BusyIconButton, Icons.content_paste)),
+        findsOneWidget,
+      );
       await tester.tap(paste, warnIfMissed: false);
       await tester.tap(paste, warnIfMissed: false);
       gate.complete();
