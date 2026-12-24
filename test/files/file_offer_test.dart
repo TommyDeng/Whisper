@@ -112,6 +112,21 @@ void main() {
       '  spaced name.txt': 'spaced name.txt',
       '照片 01.jpg': '照片 01.jpg',
       '.bashrc': '.bashrc',
+      // 方向控制符能把 exe 显示成图片：去掉以后看到真的后缀
+      '照片\u202egpj.exe': '照片gpj.exe',
+      '\u2066a\u2069\u200f.txt\u200e': 'a.txt',
+      'a.exe\u202e . ': 'a.exe',
+      '\u202e': 'file',
+      // 组合表情里的零宽连接符要留着
+      '👨\u200d👩.png': '👨\u200d👩.png',
+      // Windows 保留名，带扩展名或空格也一样
+      'CON': '_CON',
+      'nul.txt': '_nul.txt',
+      'Com1 .tar.gz': '_Com1 .tar.gz',
+      'LPT\u00b9': '_LPT\u00b9',
+      'aux\u202e.png': '_aux.png',
+      'console.txt': 'console.txt',
+      'COM10.txt': 'COM10.txt',
     };
     cases.forEach((name, expected) {
       expect(FileOffer.sanitizeName(name), expected, reason: name);
