@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -78,6 +79,7 @@ void main() {
     WidgetTester tester,
     List<ViewerImage> images, {
     int initial = 0,
+    bool tap = true,
   }) async {
     tester.view.physicalSize = _window;
     tester.view.devicePixelRatio = 1;
@@ -110,6 +112,7 @@ void main() {
       ),
     );
     await settle(tester);
+    if (!tap) return;
     await tester.tap(find.byType(ChatImageThumb));
     await tester.pump();
   }
@@ -249,6 +252,268 @@ void main() {
     await settle(tester);
     expect(find.byType(ImageViewer), findsNothing);
     expect(window.full, isFalse);
+  });
+
+  group('看图时的窗口', () {
+    final viewer = find.byType(ImageViewer);
+
+    /// 底色的不透明度。
+    double backdrop(WidgetTester tester) => tester
+        .widget<Opacity>(
+          find.descendant(of: viewer, matching: find.byType(Opacity)).first,
+        )
+        .opacity;
+
+    /// 正在收回。
+    bool leaving(WidgetTester tester) =>
+        tester.widget<ImageViewer>(viewer).animation.status ==
+        AnimationStatus.reverse;
+
+    /// 打开一张图，窗口的画面大小跟着 [window] 走。
+    Future<void> openIn(WidgetTester tester, {bool maximized = false}) async {
+      window.maximized = maximized;
+      final a = await image(tester, 'a.png', 2000, 1000);
+      await open(tester, [a], tap: false);
+      window
+        ..view = tester.view
+        ..resize();
+      await settle(tester);
+      await tester.tap(find.byType(ChatImageThumb));
+      await tester.pump();
+    }
+
+    Future<void> close(WidgetTester tester) async {
+      await tester.tap(find.byTooltip('关闭（Esc）'));
+      await settle(tester);
+      expect(viewer, findsNothing);
+      expect(hiddenThumb.value, isNull);
+    }
+
+    for (final (name, before, during, wanted, size) in [
+      (
+        '普通 → 最大化 → 还是普通',
+        false,
+        (_FakeWindow w) => w.maximized = true,
+        ['取消最大化'],
+        _window,
+      ),
+      (
+        '最大化 → 还原成普通 → 重新最大化',
+        true,
+        (_FakeWindow w) => w.maximized = false,
+        ['最大化'],
+        const Size(1600, 900),
+      ),
+      (
+        '普通 → 拖大 → 保持拖完的样子',
+        false,
+        (_FakeWindow w) => w.normal = const Size(1200, 800),
+        <String>[],
+        const Size(1200, 800),
+      ),
+    ]) {
+      testWidgets(name, (tester) async {
+        await openIn(tester, maximized: before);
+        await settle(tester);
+        during(window);
+        window.resize();
+        await settle(tester);
+        await close(tester);
+        expect(window.changes, wanted);
+        expect(window.maximized, before);
+        expect(tester.view.physicalSize, size);
+      });
+    }
+
+    for (final (name, before, first) in [
+      ('普通 → 全屏 → 还是普通', false, false),
+      ('普通 → 最大化 → 全屏 → 还是普通', false, true),
+      ('最大化 → 全屏 → 还是最大化', true, true),
+    ]) {
+      testWidgets(name, (tester) async {
+        await openIn(tester, maximized: before);
+        await settle(tester);
+        window
+          ..maximized = first
+          ..resize();
+        await settle(tester);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+        await settle(tester);
+        expect(tester.view.physicalSize, const Size(1600, 960));
+        await close(tester);
+        // 先退全屏，再管最大化
+        expect(window.changes, ['全屏', '退出全屏', if (first && !before) '取消最大化']);
+        expect(window.full, isFalse);
+        expect(window.maximized, before);
+        // 全屏下次沿用，最大化不沿用
+        expect(window.remembered, isTrue);
+      });
+    }
+
+    testWidgets('上次是全屏：展开完、底色不透明了才切', (tester) async {
+      window.remembered = true;
+      await openIn(tester);
+      expect(window.changes, isEmpty);
+      for (var i = 0; i < 40 && window.changes.isEmpty; i++) {
+        final before = backdrop(tester);
+        await tester.pump(const Duration(milliseconds: 16));
+        if (window.changes.isEmpty) continue;
+        expect(before, greaterThan(0.9));
+        expect(backdrop(tester), 1);
+      }
+      expect(window.changes, ['全屏']);
+      await settle(tester);
+      await close(tester);
+    });
+
+    testWidgets('展开途中按 F：也等展开完', (tester) async {
+      await openIn(tester);
+      await tester.pump(const Duration(milliseconds: 60));
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.pump();
+      expect(backdrop(tester), lessThan(1));
+      expect(window.changes, isEmpty);
+      await settle(tester);
+      expect(window.changes, ['全屏']);
+      await close(tester);
+    });
+
+    testWidgets('全屏时关闭：画面大小变回来之前底色不透明、工具栏隐去；之后飞回缩略图', (tester) async {
+      await openIn(tester);
+      final thumb = tester.getRect(find.byType(ChatImageThumb));
+      await settle(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await settle(tester);
+      window.view = null; // 窗口慢一点才变
+      await tester.tap(find.byTooltip('关闭（Esc）'));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(window.changes, ['全屏', '退出全屏']);
+        expect(backdrop(tester), 1);
+        expect(leaving(tester), isFalse);
+        expect(shown(tester).isEmpty, isFalse);
+        expect(
+          tester
+              .widget<AnimatedOpacity>(
+                find.byKey(const ValueKey('viewer-toolbar')),
+              )
+              .opacity,
+          0,
+        );
+      }
+      // 等的时候再怎么按都没用
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.tapAt(const Offset(800, 950));
+      await tester.pump();
+      expect(leaving(tester), isFalse);
+      expect(window.remembered, isTrue);
+
+      tester.view.physicalSize = _window;
+      await tester.pump();
+      expect(leaving(tester), isTrue);
+      var last = shown(tester);
+      for (var i = 0; i < 40 && viewer.evaluate().isNotEmpty; i++) {
+        last = shown(tester);
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(last.width, closeTo(thumb.width, 60));
+      expect(last.left, closeTo(thumb.left, 10));
+      await settle(tester);
+      expect(viewer, findsNothing);
+      expect(find.byType(ChatImageThumb), findsOneWidget, reason: '只关了一次');
+      expect(window.changes, ['全屏', '退出全屏']);
+    });
+
+    testWidgets('画面大小一直不变：400 毫秒后照样淡出', (tester) async {
+      await openIn(tester);
+      await settle(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await settle(tester);
+      window.view = null;
+      await tester.tap(find.byTooltip('关闭（Esc）'));
+      await tester.pump(const Duration(milliseconds: 390));
+      expect(leaving(tester), isFalse);
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(leaving(tester), isTrue);
+      await settle(tester);
+      expect(viewer, findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('窗口没变过：点关闭马上收回，不碰窗口', (tester) async {
+      await openIn(tester);
+      await settle(tester);
+      final reads = window.reads;
+      await tester.tap(find.byTooltip('关闭（Esc）'));
+      expect(leaving(tester), isTrue);
+      expect(window.reads, reads, reason: '连状态都不用读');
+      await settle(tester);
+      expect(viewer, findsNothing);
+      expect(window.changes, isEmpty);
+    });
+
+    testWidgets('切全屏途中关闭：等它切完再退出来', (tester) async {
+      await openIn(tester);
+      await settle(tester);
+      final hold = window.hold = Completer<void>();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape); // 退出全屏
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape); // 关闭
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(leaving(tester), isFalse);
+      window.hold = null;
+      hold.complete();
+      await settle(tester);
+      expect(viewer, findsNothing);
+      expect(window.full, isFalse);
+      expect(window.changes, ['全屏', '退出全屏']);
+    });
+
+    testWidgets('切全屏一直没回应：也关得掉；晚一点切好了还会退出来', (tester) async {
+      await openIn(tester);
+      await settle(tester);
+      final hold = window.hold = Completer<void>();
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await tester.pump();
+      await tester.tap(find.byTooltip('关闭（Esc）'));
+      await tester.pump(const Duration(milliseconds: 410));
+      await settle(tester);
+      expect(viewer, findsNothing);
+      window.hold = null;
+      hold.complete();
+      await settle(tester);
+      expect(window.full, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('读状态出错：全屏照样退出、关掉', (tester) async {
+      window.broken = true;
+      await openIn(tester);
+      await settle(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await settle(tester);
+      await close(tester);
+      expect(window.full, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('不走正常关闭、页面整个没了：窗口也还原', (tester) async {
+      await openIn(tester);
+      await settle(tester);
+      window
+        ..maximized = true
+        ..resize();
+      await settle(tester);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+      await settle(tester);
+      await tester.pumpWidget(const SizedBox());
+      await settle(tester);
+      expect(window.changes, ['全屏', '退出全屏', '取消最大化']);
+      expect(tester.view.physicalSize, _window);
+      hiddenThumb.value = null;
+    });
   });
 
   testWidgets('点空白处关闭，点图片不关', (tester) async {
@@ -599,12 +864,56 @@ void main() {
 
 class _FakeWindow extends ViewerWindow {
   bool full = false;
+  bool maximized = false;
   bool remembered = false;
+
+  /// 给了就照着系统窗口改画面大小。
+  TestFlutterView? view;
+
+  /// 普通窗口时的大小；用户拖边框会改它。
+  Size normal = _window;
+
+  /// 改过窗口的调用，按顺序。
+  final changes = <String>[];
+
+  /// 给了就等它完成才切好全屏。
+  Completer<void>? hold;
+
+  /// 读过几次是不是最大化。
+  int reads = 0;
+
+  /// 读状态抛错。
+  bool broken = false;
+
+  Size get size => full
+      ? const Size(1600, 960)
+      : maximized
+      ? const Size(1600, 900)
+      : normal;
+
+  void resize() => view?.physicalSize = size;
 
   @override
   Future<bool> setFullScreen(bool value) async {
+    changes.add(value ? '全屏' : '退出全屏');
+    await hold?.future;
     full = value;
+    resize();
     return true;
+  }
+
+  @override
+  Future<bool?> isMaximized() async {
+    reads++;
+    if (broken) throw StateError('读不到');
+    return maximized;
+  }
+
+  @override
+  Future<void> setMaximized(bool value) async {
+    changes.add(value ? '最大化' : '取消最大化');
+    maximized = value;
+    resize();
   }
 
   @override

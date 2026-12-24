@@ -11,12 +11,13 @@ import 'dart:ui' as ui;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:window_manager/window_manager.dart';
 
-import '../storage/settings_store.dart';
 import 'app_theme.dart';
 import 'busy_action.dart';
 import 'chat_images.dart';
+import 'viewer_window.dart';
+
+export 'viewer_window.dart' show ViewerWindow;
 
 /// 能翻到的一张图。
 class ViewerImage {
@@ -25,39 +26,6 @@ class ViewerImage {
   final String id;
   final String path;
   final String name;
-}
-
-/// 全屏和“上次是不是全屏”；测试时替换。
-class ViewerWindow {
-  const ViewerWindow();
-
-  static const _setting = 'imageViewerFullScreen';
-
-  /// 切换失败时返回 false。
-  Future<bool> setFullScreen(bool value) async {
-    try {
-      await windowManager.setFullScreen(value);
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<bool> wasFullScreen() async {
-    try {
-      return await SettingsStore.get(_setting) == '1';
-    } catch (_) {
-      return false;
-    }
-  }
-
-  Future<void> remember(bool fullScreen) async {
-    try {
-      await SettingsStore.set(_setting, fullScreen ? '1' : '0');
-    } catch (_) {
-      // 记不住不影响看图
-    }
-  }
 }
 
 /// 大图最多解码成这么多像素（RGBA 约 128 MB），最长边不超过 [kMaxDecodeSide]。
@@ -289,12 +257,15 @@ class ImageViewer extends StatefulWidget {
   /// 鼠标不动多久后隐去工具栏。
   static const idle = Duration(seconds: 2);
 
+  /// 关闭时最多等窗口还原这么久。
+  static const restoreLimit = Duration(milliseconds: 400);
+
   @override
   State<ImageViewer> createState() => _ImageViewerState();
 }
 
 class _ImageViewerState extends State<ImageViewer>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   /// 翻到了第几张；文件名、序号、复制和另存都按它。
   late int _index = widget.initial;
 
@@ -326,7 +297,26 @@ class _ImageViewerState extends State<ImageViewer>
   Duration? _lastTapAt;
   Offset _lastTap = Offset.zero;
 
-  bool _fullScreen = false;
+  late final _window = ViewerWindowState(
+    widget.window,
+    onFailed: () {
+      if (mounted) setState(() {});
+    },
+  );
+  ui.FlutterView? _view;
+
+  /// 打开时整个窗口的画面大小（屏幕像素）。
+  Size _windowSize = Size.zero;
+
+  /// 正在还原窗口，还没开始收回。
+  bool _restoring = false;
+
+  /// 窗口已经让它还原了，只等画面大小变回来。
+  bool _waitingForSize = false;
+  Timer? _giveUp;
+  bool _gaveUp = false;
+  bool _left = false;
+
   bool _toolbar = true;
   bool _overControls = false;
   bool _closing = false;
@@ -340,30 +330,53 @@ class _ImageViewerState extends State<ImageViewer>
   @override
   void initState() {
     super.initState();
+    _window; // 现在就创建：要在窗口变之前记下是不是最大化
+    WidgetsBinding.instance.addObserver(this);
     widget.animation.addStatusListener(_onAnimation);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _canFly) hiddenThumb.value = widget.token;
     });
     _prepare(_index);
     _wake();
+    if (widget.animation.isCompleted) _onOpened();
     unawaited(_restoreFullScreen());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_view != null) return;
+    final view = _view = View.of(context);
+    _windowSize = view.physicalSize;
   }
 
   @override
   void dispose() {
     widget.animation.removeStatusListener(_onAnimation);
+    WidgetsBinding.instance.removeObserver(this);
     _hide?.cancel();
+    _giveUp?.cancel();
     _glide.dispose();
     unawaited(_full?.evict());
     for (final page in _pages.values) {
       page.dispose();
     }
-    if (_fullScreen) unawaited(widget.window.setFullScreen(false));
+    // 没走正常关闭的（例如页面整个没了）
+    if (!_restoring && _windowChanged) unawaited(_window.restore());
     super.dispose();
   }
 
   void _onAnimation(AnimationStatus status) {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    if (status == AnimationStatus.completed) _onOpened();
+  }
+
+  /// 展开完了：等不透明的底色画出来，再让窗口变。
+  void _onOpened() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !_closing) _window.ready();
+    });
   }
 
   // --- 图片 -----------------------------------------------------------------
@@ -619,36 +632,71 @@ class _ImageViewerState extends State<ImageViewer>
 
   Future<void> _restoreFullScreen() async {
     if (await widget.window.wasFullScreen() && mounted && !_closing) {
-      await _setFullScreen(true);
+      _setFullScreen(true);
     }
   }
 
-  Future<void> _setFullScreen(bool value) async {
-    if (_fullScreen == value) return;
-    setState(() => _fullScreen = value);
-    final ok = await widget.window.setFullScreen(value);
-    if (!mounted) {
-      // 切换途中被关掉了
-      if (ok && value) unawaited(widget.window.setFullScreen(false));
-      return;
-    }
-    if (!ok) setState(() => _fullScreen = !value);
-  }
+  void _setFullScreen(bool value) =>
+      setState(() => _window.setFullScreen(value));
 
   void _toggleFullScreen() {
-    final next = !_fullScreen;
-    unawaited(_setFullScreen(next));
+    final next = !_window.fullScreen;
+    _setFullScreen(next);
     unawaited(widget.window.remember(next));
   }
+
+  /// 窗口可能和打开前不一样了：正在全屏，或者画面大小变过。
+  bool get _windowChanged =>
+      _window.switched || _view?.physicalSize != _windowSize;
 
   void _close() {
     if (_closing) return;
     _closing = true;
-    Navigator.of(context).pop();
+    if (!_windowChanged) {
+      _leave();
+      return;
+    }
+    setState(() => _restoring = true);
+    unawaited(_restoreWindow());
+  }
+
+  /// 先还原窗口，这时底色不透明，看不到聊天界面；画面大小变回来再收回图片。
+  Future<void> _restoreWindow() async {
+    _giveUp = Timer(ImageViewer.restoreLimit, () {
+      setState(() => _gaveUp = true);
+      _leave();
+    });
+    final resizing = await _window.restore();
+    if (!mounted || _left) return;
+    if (resizing && _view?.physicalSize != _windowSize) {
+      _waitingForSize = true;
+    } else {
+      _leave();
+    }
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (_waitingForSize && _view?.physicalSize == _windowSize) _leave();
+  }
+
+  void _leave() {
+    if (_left) return;
+    _left = true;
+    _giveUp?.cancel();
+    final route = ModalRoute.of(context);
+    final navigator = Navigator.of(context);
+    // 等窗口还原时，上面可能弹出了别的对话框，不能把它关掉
+    if (route == null || route.isCurrent) {
+      navigator.pop();
+    } else {
+      navigator.removeRoute(route);
+    }
   }
 
   KeyEventResult _onKey(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
+    if (_restoring) return KeyEventResult.handled;
     _wake();
     final keyboard = HardwareKeyboard.instance;
     if (keyboard.isControlPressed ||
@@ -661,7 +709,7 @@ class _ImageViewerState extends State<ImageViewer>
       case LogicalKeyboardKey.escape:
         if (!once) break;
         // Esc 退出全屏不算改了习惯，下次打开还是全屏
-        _fullScreen ? unawaited(_setFullScreen(false)) : _close();
+        _window.fullScreen ? _setFullScreen(false) : _close();
       case LogicalKeyboardKey.arrowLeft:
         _go(-1);
       case LogicalKeyboardKey.arrowRight:
@@ -702,9 +750,12 @@ class _ImageViewerState extends State<ImageViewer>
             builder: (context, constraints) {
               _viewport = constraints.biggest;
               _openedAt ??= _viewport;
-              return AnimatedBuilder(
-                animation: widget.animation,
-                builder: (context, _) => _buildStage(context),
+              return AbsorbPointer(
+                absorbing: _restoring,
+                child: AnimatedBuilder(
+                  animation: widget.animation,
+                  builder: (context, _) => _buildStage(context),
+                ),
               );
             },
           ),
@@ -716,8 +767,8 @@ class _ImageViewerState extends State<ImageViewer>
   Widget _buildStage(BuildContext context) {
     final t = Curves.easeOutCubic.transform(widget.animation.value);
     final closing = widget.animation.status == AnimationStatus.reverse;
-    // 窗口大小变过（例如刚退出全屏），缩略图已经不在原处，只淡出
-    final fly = _canFly && _openedAt == _viewport;
+    // 窗口大小变过（例如自己拉过边框），缩略图已经不在原处，只淡出
+    final fly = _canFly && _openedAt == _viewport && !_gaveUp;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -846,12 +897,14 @@ class _ImageViewerState extends State<ImageViewer>
 
   /// 工具栏和箭头一起出现、隐去；鼠标停在上面时不隐去。
   Widget _control({Key? key, required Widget child}) {
+    final visible = _toolbar && !_restoring;
     return IgnorePointer(
-      ignoring: !_toolbar,
+      ignoring: !visible,
       child: AnimatedOpacity(
         key: key,
-        opacity: _toolbar ? 1 : 0,
-        duration: Motion.medium,
+        opacity: visible ? 1 : 0,
+        // 窗口马上要变小，工具栏不能还在上面淡出
+        duration: _restoring ? Duration.zero : Motion.medium,
         child: MouseRegion(
           onEnter: (_) => _overControls = true,
           onExit: (_) => _overControls = false,
@@ -968,8 +1021,10 @@ class _ImageViewerState extends State<ImageViewer>
               onRun: () => widget.onSave(image),
             ),
             TermIconButton(
-              icon: _fullScreen ? Icons.fullscreen_exit : Icons.fullscreen,
-              tooltip: _fullScreen ? '退出全屏（F）' : '全屏（F）',
+              icon: _window.fullScreen
+                  ? Icons.fullscreen_exit
+                  : Icons.fullscreen,
+              tooltip: _window.fullScreen ? '退出全屏（F）' : '全屏（F）',
               onPressed: _toggleFullScreen,
             ),
             TermIconButton(
