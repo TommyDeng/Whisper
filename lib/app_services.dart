@@ -58,6 +58,8 @@ class AppServices {
     myName: () async =>
         await SettingsStore.get(SettingsStore.displayName) ?? '',
     onContact: _onContact,
+    memberSession: () async =>
+        pickMemberSession(await ContactStore.getAllContacts()),
   );
 
   /// 定期检查新版本。

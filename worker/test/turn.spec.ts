@@ -2,7 +2,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { TURN_TTL_SECONDS, cleanIceServers, issueTurnCredentials } from "../src/turn";
-import { connect, randomId, request } from "./helpers";
+import { connect, randomId, registeredSession, request } from "./helpers";
 
 const upstreamBody = {
   iceServers: [
@@ -141,7 +141,7 @@ describe("GET /turn-credentials", () => {
   // 本地 .dev.vars 里配了真密钥时跳过，免得测试去请求真实服务
   const configured = Boolean((env as unknown as { TURN_KEY_ID?: string }).TURN_KEY_ID);
   it.skipIf(configured)("在线会话、没配置密钥：501，不缓存", async () => {
-    const sessionId = randomId();
+    const sessionId = await registeredSession();
     const client = await connect(`/session/${sessionId}?peer=a`);
     await client.next();
     const response = await request("/turn-credentials", false, header(sessionId, "a"));

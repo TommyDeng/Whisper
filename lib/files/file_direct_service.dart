@@ -799,7 +799,8 @@ class FileDirectService {
     final peerKnows = !live.outgoing || live.offerSent;
     if (sendEnd && reason != null && peerKnows) {
       try {
-        if (live.link != null) {
+        // 没连上时通道还没打开，只能靠下面的信令告诉对方
+        if (live.connected.isCompleted) {
           try {
             await live.link!.sendText(FileDirectProtocol.abort());
           } catch (_) {}

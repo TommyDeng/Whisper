@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { DAILY_TURN_CREDENTIALS, DAILY_UPLOAD_BYTES, MIN_UPLOAD_CHARGE_BYTES } from "./relay_limits";
 
 // 整个中继共用的每日上限，以及按来源地址限速用的键。约定见 docs/relay-protocol.md 的“防滥用”。
-// 会话 ID 由客户端自己生成，中继分不清是不是真的配对过，所以按会话的限制挡不住换着 ID 来的人。
+// 陌生人由会话登记挡住；这里防的是成员自己出错或被盗用。
 
 export type QuotaKind = "turn" | "upload";
 

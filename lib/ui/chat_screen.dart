@@ -763,6 +763,8 @@ class _ChatScreenState extends State<ChatScreen> {
         return '正在连接…';
       case SessionLinkState.disconnected:
         return '未连接，消息会在连上后发出';
+      case SessionLinkState.unregistered:
+        return '中继不认这个会话，请和对方重新配对';
     }
   }
 

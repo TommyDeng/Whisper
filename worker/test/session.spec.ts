@@ -9,7 +9,7 @@ import {
   RATE_LIMIT_MAX_FRAMES,
   isExpired,
 } from "../src/relay_limits";
-import { type Client, connect, randomId, request } from "./helpers";
+import { type Client, connect, randomId, registeredSession, request } from "./helpers";
 
 function session(id: string, peer: "a" | "b"): Promise<Client> {
   return connect(`/session/${id}?peer=${peer}`);
@@ -43,9 +43,41 @@ describe("session route", () => {
   });
 });
 
+describe("会话登记", () => {
+  it("没登记过的会话连不上，也不留下任何存储", async () => {
+    const id = randomId();
+    for (const peer of ["a", "b"]) {
+      const response = await request(`/session/${id}?peer=${peer}`);
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ ok: false, error: "not-registered" });
+    }
+    const size = await runInDurableObject(stubOf(id), async (_instance, state) =>
+      (await state.storage.list()).size,
+    );
+    expect(size).toBe(0);
+  });
+
+  it("登记后两边都能连", async () => {
+    const id = await registeredSession();
+    const a = await session(id, "a");
+    const b = await session(id, "b");
+    expect(await b.next()).toEqual({ type: "welcome", peer: "b", peerOnline: true });
+    a.close();
+    b.close();
+  });
+
+  it.each(["a", "b"])("登记制之前存过消息的会话照常能用（只有 seq:%s）", async (peer) => {
+    const id = randomId();
+    await runInDurableObject(stubOf(id), (_instance, state) => state.storage.put(`seq:${peer}`, 3));
+    const a = await session(id, "a");
+    expect(await a.next()).toEqual({ type: "welcome", peer: "a", peerOnline: false });
+    a.close();
+  });
+});
+
 describe("session relay", () => {
   it("welcomes both peers and reports presence", async () => {
-    const id = randomId();
+    const id = await registeredSession();
     const a = await session(id, "a");
     expect(await a.next()).toEqual({ type: "welcome", peer: "a", peerOnline: false });
 
@@ -59,7 +91,7 @@ describe("session relay", () => {
   });
 
   it("forwards a message to an online peer, and reports delivery on ack", async () => {
-    const id = randomId();
+    const id = await registeredSession();
     const a = await session(id, "a");
     await a.next();
     const b = await session(id, "b");
@@ -86,7 +118,7 @@ describe("session relay", () => {
   });
 
   it("queues messages for an offline peer in order and redelivers until acked", async () => {
-    const id = randomId();
+    const id = await registeredSession();
     const a = await session(id, "a");
     await a.next();
     for (const mid of ["m1", "m2", "m3"]) {
@@ -121,7 +153,7 @@ describe("session relay", () => {
   });
 
   it("queues independently in each direction", async () => {
-    const id = randomId();
+    const id = await registeredSession();
     const b = await session(id, "b");
     await b.next();
     b.send({ type: "msg", id: "from-b", payload: "to-a" });
@@ -143,7 +175,7 @@ describe("session relay", () => {
   });
 
   it("does not let the sender ack away its own message", async () => {
-    const id = randomId();
+    const id = await registeredSession();
     const a = await session(id, "a");
     await a.next();
     a.send({ type: "msg", id: "m1", payload: "x" });
@@ -160,7 +192,7 @@ describe("session relay", () => {
   });
 
   it("does not enqueue a resent id twice", async () => {
-    const id = randomId();
+    const id = await registeredSession();
     const a = await session(id, "a");
     await a.next();
     a.send({ type: "msg", id: "dup", payload: "x" });
@@ -177,7 +209,7 @@ describe("session relay", () => {
   });
 
   it("forwards ephemeral messages without storing them", async () => {
-    const id = randomId();
+    const id = await registeredSession();
     const a = await session(id, "a");
     await a.next();
 
@@ -206,7 +238,7 @@ describe("session relay", () => {
   });
 
   it("rejects malformed frames without closing the connection", async () => {
-    const id = randomId();
+    const id = await registeredSession();
     const a = await session(id, "a");
     await a.next();
 
@@ -244,7 +276,7 @@ describe("session relay", () => {
   });
 
   it("replaces an older connection of the same peer without announcing it offline", async () => {
-    const id = randomId();
+    const id = await registeredSession();
     const b = await session(id, "b");
     await b.next();
     const first = await session(id, "a");
@@ -266,7 +298,7 @@ describe("session relay", () => {
   });
 
   it("rate-limits frames per connection", async () => {
-    const id = randomId();
+    const id = await registeredSession();
     const a = await session(id, "a");
     await a.next();
     const total = RATE_LIMIT_MAX_FRAMES + 10;
@@ -284,7 +316,7 @@ describe("session relay", () => {
   });
 
   it("counts malformed frames toward the rate limit", async () => {
-    const a = await session(randomId(), "a");
+    const a = await session(await registeredSession(), "a");
     await a.next();
     for (let i = 0; i < RATE_LIMIT_MAX_FRAMES; i += 1) a.send(i % 2 === 0 ? "{" : { type: "nope" });
     a.send({ type: "nope" });
@@ -296,7 +328,7 @@ describe("session relay", () => {
   });
 
   it("answers heartbeats even when the connection is rate-limited", async () => {
-    const a = await session(randomId(), "a");
+    const a = await session(await registeredSession(), "a");
     await a.next();
     for (let i = 0; i <= RATE_LIMIT_MAX_FRAMES; i += 1) a.send({ type: "nope" });
     for (let i = 0; i <= RATE_LIMIT_MAX_FRAMES; i += 1) await a.next();
@@ -307,7 +339,7 @@ describe("session relay", () => {
   });
 
   it("enforces the queue limit and frees a slot on ack", async () => {
-    const id = randomId();
+    const id = await registeredSession();
     await runInDurableObject(stubOf(id), async (_instance, state) => {
       for (let start = 1; start <= MAX_QUEUED_PER_PEER; start += 100) {
         const batch: Record<string, unknown> = {};
@@ -340,7 +372,7 @@ describe("session relay", () => {
   });
 
   it("rebuilds its queue index after hibernation, on connections that stayed open", async () => {
-    const id = randomId();
+    const id = await registeredSession();
     const stub = stubOf(id);
     // 休眠只丢内存，连接和存储都在
     const hibernate = () =>
@@ -377,7 +409,7 @@ describe("session relay", () => {
   });
 
   it("removes more expired messages than one storage call can delete", async () => {
-    const id = randomId();
+    const id = await registeredSession();
     const stub = stubOf(id);
     await runInDurableObject(stub, async (_instance, state) => {
       const ts = Date.now() - OFFLINE_TTL_MS - 1000;
@@ -396,7 +428,7 @@ describe("session relay", () => {
   });
 
   it("keeps the alarm at the oldest message and sets it again for what is left", async () => {
-    const id = randomId();
+    const id = await registeredSession();
     const stub = stubOf(id);
     const a = await session(id, "a");
     await a.next();
@@ -419,7 +451,7 @@ describe("session relay", () => {
   });
 
   it("drops expired messages when a peer connects", async () => {
-    const id = randomId();
+    const id = await registeredSession();
     const stub = stubOf(id);
     const expiredKey = "q:b:000000000000";
     await runInDurableObject(stub, async (_instance, state) => {
@@ -449,7 +481,7 @@ describe("session relay", () => {
   });
 
   it("stores queue entries in the documented layout and purges them from an alarm", async () => {
-    const id = randomId();
+    const id = await registeredSession();
     const stub = stubOf(id);
     const a = await session(id, "a");
     await a.next();

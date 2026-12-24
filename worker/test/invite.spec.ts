@@ -3,7 +3,7 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { MAX_PAIR_PAYLOAD_CHARS, RATE_LIMIT_MAX_FRAMES } from "../src/relay_limits";
-import { type Client, connect, randomId, request } from "./helpers";
+import { type Client, connect, randomId, registeredSession, request } from "./helpers";
 
 type Role = "inviter" | "joiner";
 
@@ -11,8 +11,10 @@ function nowSeconds(): number {
   return Math.floor(Date.now() / 1000);
 }
 
-function path(id: string, role: Role, key: string, expires?: number): string {
-  const suffix = expires === undefined ? "" : `&expires=${expires}`;
+function path(id: string, role: Role, key: string, expires?: number, member?: string): string {
+  const suffix =
+    (expires === undefined ? "" : `&expires=${expires}`) +
+    (member === undefined ? "" : `&member=${member}`);
   return `/invite/${id}?role=${role}&key=${key}${suffix}`;
 }
 
@@ -27,7 +29,9 @@ async function expectRejected(response: Response, status: number, error: string)
 
 /** 登记一个邀请，返回已读完 welcome 的邀请人连接。 */
 async function register(id: string, inviterKey: string): Promise<Client> {
-  const inviter = await connect(path(id, "inviter", inviterKey, nowSeconds() + 3600));
+  const inviter = await connect(
+    path(id, "inviter", inviterKey, nowSeconds() + 3600, await registeredSession()),
+  );
   expect(await inviter.next()).toEqual({ type: "welcome", role: "inviter", state: "open" });
   return inviter;
 }
@@ -91,7 +95,9 @@ describe("invite registration", () => {
   it("accepts a 24 hour invite and schedules its expiry", async () => {
     const id = randomId();
     const expires = nowSeconds() + 24 * 3600;
-    const inviter = await connect(path(id, "inviter", randomId(), expires));
+    const inviter = await connect(
+      path(id, "inviter", randomId(), expires, await registeredSession()),
+    );
     expect(await inviter.next()).toEqual({ type: "welcome", role: "inviter", state: "open" });
     const { record, alarm } = await runInDurableObject(stubOf(id), async (_instance, state) => ({
       record: await state.storage.get<Record<string, unknown>>("invite"),
@@ -116,6 +122,78 @@ describe("invite registration", () => {
   });
 });
 
+describe("只有成员能发邀请", () => {
+  const register = (id: string, member?: string) =>
+    request(path(id, "inviter", randomId(), nowSeconds() + 3600, member));
+
+  it("不带会话、会话没登记过、格式不对：403，不留下邀请", async () => {
+    for (const member of [undefined, randomId(), "x"]) {
+      const id = randomId();
+      await expectRejected(await register(id, member), 403, "members-only");
+      await expectRejected(await request(path(id, "joiner", randomId())), 404, "invite-not-found");
+    }
+  });
+
+  it("不保存是拿哪个会话证明的", async () => {
+    const id = randomId();
+    const member = await registeredSession();
+    expect((await register(id, member)).status).toBe(101);
+    const stored = await runInDurableObject(stubOf(id), async (_instance, state) =>
+      JSON.stringify([...(await state.storage.list())]),
+    );
+    expect(stored).not.toContain(member);
+  });
+
+  it("OPEN_INVITES 为 1 时谁都能发", async () => {
+    const id = randomId();
+    await runInDurableObject(stubOf(id), (instance) => {
+      const target = instance as unknown as { env: Env };
+      target.env = { ...target.env, OPEN_INVITES: "1" } as unknown as Env;
+    });
+    expect((await register(id)).status).toBe(101);
+  });
+
+  it("批准后新会话两边都能连，也能再拿它去邀请别人；批准前和拒绝时都不登记", async () => {
+    const [approved, declined] = [randomId(), randomId()];
+    const first = await requested(randomId(), randomId(), randomId());
+    expect((await request(`/session/${approved}?peer=a`)).status).toBe(403);
+    first.inviter.send({ type: "pair-response", accepted: true, payload: "RESP", sessionId: approved });
+    // 加入者一收到应答就能连
+    expect(await first.joiner.next()).toEqual({ type: "pair-response", accepted: true, payload: "RESP" });
+    for (const peer of ["a", "b"]) {
+      expect((await request(`/session/${approved}?peer=${peer}`)).status).toBe(101);
+    }
+    expect((await register(randomId(), approved)).status).toBe(101);
+
+    const second = await requested(randomId(), randomId(), randomId());
+    second.inviter.send({ type: "pair-response", accepted: false, payload: "", sessionId: declined });
+    expect(await second.inviter.next()).toEqual({ type: "stored" });
+    expect((await request(`/session/${declined}?peer=a`)).status).toBe(403);
+  });
+
+  it("批准时会话 ID 缺失或不合格：bad-session-id，还可以重发", async () => {
+    const { inviter, joiner } = await requested(randomId(), randomId(), randomId());
+    for (const sessionId of [undefined, "short", 7]) {
+      inviter.send({ type: "pair-response", accepted: true, payload: "RESP", sessionId });
+      expect(await inviter.next()).toEqual({ type: "error", error: "bad-session-id" });
+    }
+    inviter.send({ type: "pair-response", accepted: true, payload: "RESP", sessionId: randomId() });
+    expect(await inviter.next()).toEqual({ type: "stored" });
+    expect(await joiner.next()).toEqual({ type: "pair-response", accepted: true, payload: "RESP" });
+  });
+
+  it("连发两份应答只算第一份", async () => {
+    const { inviter, joiner } = await requested(randomId(), randomId(), randomId());
+    inviter.send({ type: "pair-response", accepted: true, payload: "ONE", sessionId: randomId() });
+    inviter.send({ type: "pair-response", accepted: true, payload: "TWO", sessionId: randomId() });
+    const replies = [await inviter.next(), await inviter.next()];
+    expect(replies).toContainEqual({ type: "stored" });
+    expect(replies).toContainEqual({ type: "error", error: "bad-state" });
+    expect(await joiner.next()).toEqual({ type: "pair-response", accepted: true, payload: "ONE" });
+    expect(await joiner.drain()).toEqual([]);
+  });
+});
+
 describe("pairing flow", () => {
   it("runs request, approval and completion, then refuses reuse", async () => {
     const id = randomId();
@@ -123,7 +201,7 @@ describe("pairing flow", () => {
     const joinerKey = randomId();
     const { inviter, joiner } = await requested(id, inviterKey, joinerKey);
 
-    inviter.send({ type: "pair-response", accepted: true, payload: "RESP", extra: "dropped" });
+    inviter.send({ type: "pair-response", accepted: true, payload: "RESP", sessionId: randomId() });
     expect(await inviter.next()).toEqual({ type: "stored" });
     expect(await joiner.next()).toEqual({ type: "pair-response", accepted: true, payload: "RESP" });
 
@@ -240,7 +318,7 @@ describe("pairing flow", () => {
     inviter.send({ type: "pair-response", accepted: true, payload: "a".repeat(MAX_PAIR_PAYLOAD_CHARS + 1) });
     expect(await inviter.next()).toEqual({ type: "error", error: "too-large" });
 
-    inviter.send({ type: "pair-response", accepted: true, payload: "RESP" });
+    inviter.send({ type: "pair-response", accepted: true, payload: "RESP", sessionId: randomId() });
     expect(await inviter.next()).toEqual({ type: "stored" });
     expect(await joiner.next()).toEqual({ type: "pair-response", accepted: true, payload: "RESP" });
     inviter.send({ type: "pair-response", accepted: false, payload: "" });

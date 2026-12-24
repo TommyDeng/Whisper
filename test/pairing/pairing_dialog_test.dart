@@ -54,6 +54,41 @@ class _FakeManager extends Fake implements PairingManager {
   bool isRegistered(InvitationCode invitation) => true;
 }
 
+/// 中继不收我们的邀请，直到 [accept]。
+class _RefusedManager extends _FakeManager {
+  final _changed = StreamController<void>.broadcast();
+  bool _membersOnly = false;
+  bool _open = false;
+  int created = 0;
+
+  @override
+  Stream<void> get changes => _changed.stream;
+
+  @override
+  bool get membersOnly => _membersOnly;
+
+  @override
+  InvitationCode? get openInvitation => _open ? _invitation : null;
+
+  @override
+  Future<InvitationCode> ensureInvitation() async {
+    created++;
+    _open = true;
+    return _invitation;
+  }
+
+  void refuse() {
+    _open = false;
+    _membersOnly = true;
+    _changed.add(null);
+  }
+
+  void accept() {
+    _membersOnly = false;
+    _changed.add(null);
+  }
+}
+
 void main() {
   testWidgets('添加联系人是一个对话框，点关闭收起', (tester) async {
     final manager = _FakeManager();
@@ -117,6 +152,33 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(QrImageView), findsOneWidget);
     expect(tester.getRect(find.byType(Dialog)), before);
+  });
+
+  testWidgets('中继不收我们的邀请：说明原因，不反复重新生成；加上联系人后再生成', (tester) async {
+    final manager = _RefusedManager();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark,
+        home: Scaffold(body: PairingPage(manager: manager)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(QrImageView), findsOneWidget);
+
+    manager.refuse();
+    await tester.pumpAndSettle();
+    manager.refuse();
+    await tester.pumpAndSettle();
+    expect(find.byType(QrImageView), findsNothing);
+    expect(find.text('还不能发邀请'), findsOneWidget);
+    expect(find.textContaining('请让对方把邀请码发给你'), findsOneWidget);
+    expect(find.text('输入对方的邀请码'), findsOneWidget);
+    expect(manager.created, 1);
+
+    manager.accept();
+    await tester.pumpAndSettle();
+    expect(find.byType(QrImageView), findsOneWidget);
+    expect(manager.created, 2);
   });
 
   testWidgets('已有邀请码时第一帧就显示二维码', (tester) async {

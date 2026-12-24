@@ -256,6 +256,7 @@ Authorization: Whisper <sessionId> <peer>
 | 情况 | 状态与错误码 | 存储 |
 | --- | --- | --- |
 | 路径校验已通过，但缺少凭据或凭据格式不对 | `401 unauthorized` | 不读请求体、不改存储 |
+| 凭据合格，但会话没登记过（见 `docs/relay-protocol.md` 的“登记”） | `403 not-registered` | 不读请求体、不改存储 |
 | 凭据合格，但该 `fileId` 已绑定到另一个会话 | `403 forbidden` | 不改存储 |
 | 本会话尚无此文件（未绑定或不存在）：`GET` | `404 not-found` | 不改存储 |
 | 本会话尚无此文件：`DELETE` | `200`（与“没有块也算成功”一致） | 不删别人的对象 |

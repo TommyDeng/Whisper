@@ -121,6 +121,17 @@ async function account(
   return fail(result.error, result.status);
 }
 
+/** 会话登记过才执行 handle。放在最前面：陌生人的请求不读正文，也不碰 R2。 */
+async function ifRegistered(
+  env: FileEnv,
+  sessionId: string,
+  handle: () => Promise<Response>,
+): Promise<Response> {
+  const session = env.SESSIONS.get(env.SESSIONS.idFromName(sessionId));
+  if (!(await session.isRegistered())) return fail("not-registered", 403);
+  return handle();
+}
+
 async function putChunk(
   request: Request,
   env: FileEnv,
@@ -248,7 +259,7 @@ export function handleFileRequest(
     if (request.method !== "DELETE") return fail("method-not-allowed", 405);
     const auth = parseSessionAuth(request);
     if (!auth) return fail("unauthorized", 401);
-    return deleteFile(env, fileId, auth.sessionId, nowMs);
+    return ifRegistered(env, auth.sessionId, () => deleteFile(env, fileId, auth.sessionId, nowMs));
   }
   const index = parseChunkIndex(indexText);
   if (index === null) return fail("bad-chunk-index");
@@ -260,6 +271,9 @@ export function handleFileRequest(
   if (!auth) return fail("unauthorized", 401);
 
   const key = `${fileId}/${index}`;
-  if (request.method === "PUT") return putChunk(request, env, fileId, key, auth.sessionId, nowMs);
-  return getChunk(env, fileId, key, auth.sessionId, nowMs);
+  return ifRegistered(env, auth.sessionId, () =>
+    request.method === "PUT"
+      ? putChunk(request, env, fileId, key, auth.sessionId, nowMs)
+      : getChunk(env, fileId, key, auth.sessionId, nowMs),
+  );
 }

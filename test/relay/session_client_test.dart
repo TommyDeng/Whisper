@@ -655,6 +655,46 @@ void main() {
       });
     });
 
+    test('中继不认这个会话：状态一直是 unregistered，隔一阵再试，登记后恢复', () {
+      fakeAsync((async) {
+        final relay = FakeRelay()..rejection = const RelayRejected(403, 'not-registered');
+        final client = _client(relay);
+        final states = <SessionLinkState>[];
+        client.states.listen(states.add);
+        client.start();
+        async.flushMicrotasks();
+        expect(client.state, SessionLinkState.unregistered);
+
+        // 重复 start 不会多连一条
+        client.start();
+        async.elapse(const Duration(seconds: 3));
+        expect(relay.attempts, hasLength(3));
+        expect(states, [SessionLinkState.connecting, SessionLinkState.unregistered]);
+
+        relay.rejection = null;
+        async.elapse(const Duration(seconds: 5));
+        client.start();
+        async.flushMicrotasks();
+        expect(relay.connections, hasLength(1));
+        relay.last.push(_welcome());
+        async.flushMicrotasks();
+        expect(client.state, SessionLinkState.connected);
+        client.stop();
+        async.flushMicrotasks();
+      });
+    });
+
+    test('其它拒绝（如 500）当作断线，不说要重新配对', () {
+      fakeAsync((async) {
+        final relay = FakeRelay()..rejection = const RelayRejected(500);
+        final client = _client(relay)..start();
+        async.flushMicrotasks();
+        expect(client.state, SessionLinkState.disconnected);
+        client.stop();
+        async.flushMicrotasks();
+      });
+    });
+
     test('被新连接替换（4001）后不再重连，并报告 replaced', () {
       fakeAsync((async) {
         final relay = FakeRelay();

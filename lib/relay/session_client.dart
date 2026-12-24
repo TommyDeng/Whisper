@@ -9,7 +9,14 @@ import 'dart:convert';
 import 'relay_transport.dart';
 
 /// 连接状态。只有收到 `welcome` 之后才算 [connected]。
-enum SessionLinkState { disconnected, connecting, connected }
+enum SessionLinkState {
+  disconnected,
+  connecting,
+  connected,
+
+  /// 中继不认这个会话（没登记过），要重新配对。仍会隔一阵再试。
+  unregistered,
+}
 
 /// 中继投递过来的一条消息。
 class IncomingRelayMessage {
@@ -175,6 +182,7 @@ class SessionClient {
   void start() {
     if (_state == SessionLinkState.connecting ||
         _state == SessionLinkState.connected ||
+        _state == SessionLinkState.unregistered ||
         _reconnectTimer != null) {
       return;
     }
@@ -242,7 +250,8 @@ class SessionClient {
   void _connect() {
     if (_stopped) return;
 
-    _setState(SessionLinkState.connecting);
+    // 不被中继承认时，重试期间不来回切换显示
+    if (_state != SessionLinkState.unregistered) _setState(SessionLinkState.connecting);
 
     connector(_buildUri()).then((connection) {
       if (_stopped) {
@@ -250,9 +259,11 @@ class SessionClient {
         return;
       }
       _establish(connection);
-    }, onError: (_) {
+    }, onError: (Object error) {
       if (_stopped) return;
-      _handleFailure();
+      _handleFailure(
+        unregistered: error is RelayRejected && error.error == 'not-registered',
+      );
     });
   }
 
@@ -270,9 +281,9 @@ class SessionClient {
     );
   }
 
-  void _handleFailure() {
+  void _handleFailure({bool unregistered = false}) {
     _consecutiveFailures++;
-    _setState(SessionLinkState.disconnected);
+    _setState(unregistered ? SessionLinkState.unregistered : SessionLinkState.disconnected);
     _setPeerOnline(false);
     _scheduleReconnect();
   }
