@@ -155,8 +155,15 @@ void main() {
   String typed(WidgetTester tester) =>
       tester.widget<TextField>(find.byType(TextField)).controller!.text;
 
-  Future<List<ChatMessage>> sent(WidgetTester tester, Contact who) async =>
-      (await tester.runAsync(() => messaging.messages(who)))!;
+  Future<List<ChatMessage>> sent(WidgetTester tester, Contact who) async {
+    // 气泡比存库先出现；存到一半就进 runAsync 会和那次写入互相等
+    await pumpUntil(
+      tester,
+      () => messaging.unsavedMessages(who.sessionId).isEmpty,
+      what: '存好',
+    );
+    return (await tester.runAsync(() => messaging.messages(who)))!;
+  }
 
   Future<void> drop(WidgetTester tester, List<String> paths) async {
     final before = tester.widgetList(find.byIcon(Icons.close)).length;
@@ -312,6 +319,87 @@ void main() {
       await tester.pump();
       expect(typed(tester), '旧的\n新的');
       expect(find.text('发送失败，请稍后再试。'), findsOneWidget);
+    });
+  });
+
+  group('气泡下一帧出现', () {
+    testWidgets('按下回车，下一帧就有气泡；存好后还是同一个，不重复，不跳位置', (tester) async {
+      await tester.runAsync(() => messaging.sendText(bob, '以前的'));
+      await pumpChat(tester, bob);
+      await pumpUntil(
+        tester,
+        () => find.text('以前的').evaluate().isNotEmpty,
+        what: '旧消息',
+      );
+
+      final bubble = find.widgetWithText(ChatBubble, '新的');
+      await tester.enterText(find.byType(TextField), '新的');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      // 只画一帧，不让查库、存库往前走
+      await tester.pump();
+      expect(bubble, findsOneWidget);
+      expect(tester.widget<ChatBubble>(bubble).status, OutgoingStatus.sending);
+      final element = tester.element(bubble);
+      final place = tester.getRect(bubble);
+
+      var steps = 0;
+      await pumpUntil(tester, () {
+        // 存的过程中每一帧都在，而且只有一个
+        expect(bubble, findsOneWidget);
+        expect(tester.element(bubble), same(element));
+        expect(tester.getRect(bubble), place);
+        return messaging.unsavedMessages(bob.sessionId).isEmpty &&
+            ++steps > 10;
+      }, what: '存好');
+      expect((await sent(tester, bob)).map((m) => m.text), ['以前的', '新的']);
+    });
+
+    testWidgets('连着发几条，查库慢也不会先消失再出现', (tester) async {
+      await pumpChat(tester, bob);
+      for (final text in ['一', '二', '三']) {
+        await tester.enterText(find.byType(TextField), text);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 1)),
+        );
+      }
+      var steps = 0;
+      await pumpUntil(tester, () {
+        for (final text in ['一', '二', '三']) {
+          expect(find.widgetWithText(ChatBubble, text), findsOneWidget);
+        }
+        return messaging.unsavedMessages(bob.sessionId).isEmpty &&
+            ++steps > 10;
+      }, what: '都存好');
+      double top(String text) => tester.getTopLeft(find.text(text)).dy;
+      expect(top('一'), lessThan(top('二')));
+      expect(top('二'), lessThan(top('三')));
+    });
+
+    testWidgets('消息还没读出来就发：气泡也在下一帧出现', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: ChatScreen(
+            contactName: bob.name,
+            contact: bob,
+            messaging: messaging,
+            files: files,
+            drafts: drafts,
+          ),
+        ),
+      );
+      await tester.enterText(find.byType(TextField), '急事');
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(find.widgetWithText(ChatBubble, '急事'), findsOneWidget);
+      var steps = 0;
+      await pumpUntil(tester, () {
+        expect(find.widgetWithText(ChatBubble, '急事'), findsOneWidget);
+        return messaging.unsavedMessages(bob.sessionId).isEmpty &&
+            ++steps > 10;
+      }, what: '存好');
     });
   });
 

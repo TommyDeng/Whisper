@@ -294,6 +294,9 @@ class _ChatScreenState extends State<ChatScreen> {
   StreamSubscription<String>? _messageSub;
   StreamSubscription<String>? _fileSub;
   List<ChatMessage> _messages = [];
+
+  /// [_showUnsaved] 提前画出来、还没从库里读到的消息的 ID。
+  final _early = <String>{};
   Map<String, String> _localPaths = {};
 
   /// 本地文件是不是不在了（路径 → 结果）。在后台查，没查完先当作在；
@@ -324,7 +327,9 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     _messageSub = _messaging.updates.listen((sessionId) {
-      if (sessionId == _sessionId) unawaited(_loadMessages());
+      if (sessionId != _sessionId) return;
+      _showUnsaved();
+      unawaited(_loadMessages());
     });
     _fileSub = _files.updates.listen((sessionId) {
       if (sessionId != _sessionId) return;
@@ -397,6 +402,17 @@ class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
+  /// 刚按下发送的消息不等查库，下一帧就画出来。
+  void _showUnsaved() {
+    final unsaved = _messaging.unsavedMessages(_sessionId);
+    final merged = mergeUnsaved(_messages, unsaved);
+    if (!mounted || merged.length == _messages.length) return;
+    _early.addAll([for (final message in unsaved) message.id]);
+    setState(() => _messages = merged);
+    // 翻在上面看旧消息时也要看得到刚发的
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+  }
+
   /// 重新读取消息。更新来得很密时合并成一次接一次，不并发读库。
   Future<void> _loadMessages() async {
     if (_reloading) {
@@ -419,6 +435,15 @@ class _ChatScreenState extends State<ChatScreen> {
         } catch (_) {}
         await _checkNew(paths);
         if (!mounted) return;
+        // 查库期间又按了发送：这次的结果里可能没有那几条，先留着，下一次再说。
+        if (_reloadAgain) {
+          messages = mergeUnsaved(
+            messages,
+            _messages.where((message) => _early.contains(message.id)),
+          );
+        } else {
+          _early.clear();
+        }
         setState(() {
           _messages = messages;
           _localPaths = paths;
@@ -1132,7 +1157,7 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Widget _buildMessages() {
-    if (_isLoading) {
+    if (_isLoading && _messages.isEmpty) {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
     }
     if (_messages.isEmpty) {
@@ -1166,7 +1191,20 @@ class _ChatScreenState extends State<ChatScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
           reverse: true,
           itemCount: _messages.length,
-          itemBuilder: _buildMessageItem,
+          // 来了新消息，已有的气泡只挪位置，不重新建
+          findChildIndexCallback: (key) {
+            final id = (key as ValueKey<String>).value;
+            final index = _messages.lastIndexWhere((m) => m.id == id);
+            return index < 0 ? null : _messages.length - 1 - index;
+          },
+          itemBuilder: (context, index) {
+            final message = _messages[_messages.length - 1 - index];
+            return Padding(
+              key: ValueKey(message.id),
+              padding: const EdgeInsets.only(bottom: 12),
+              child: _buildMessage(message),
+            );
+          },
         ),
         if (_showJumpToBottom)
           Positioned(
@@ -1178,27 +1216,20 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  Widget _buildMessageItem(BuildContext context, int index) {
-    final message = _messages[_messages.length - 1 - index];
+  Widget _buildMessage(ChatMessage message) {
     final call = message.call;
     if (call != null) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: ChatBubble(
-          isSent: call.outgoing,
-          child: CallMessageBody(record: call, isSent: call.outgoing),
-        ),
+      return ChatBubble(
+        isSent: call.outgoing,
+        child: CallMessageBody(record: call, isSent: call.outgoing),
       );
     }
     if (message.file != null) return _buildFileItem(message);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: ChatBubble(
-        text: message.text ?? '（这条消息无法解密）',
-        isSent: message.isSent,
-        status: message.status,
-        burn: message.burn,
-      ),
+    return ChatBubble(
+      text: message.text ?? '（这条消息无法解密）',
+      isSent: message.isSent,
+      status: message.status,
+      burn: message.burn,
     );
   }
 
@@ -1210,62 +1241,59 @@ class _ChatScreenState extends State<ChatScreen> {
     // 点了要调系统接口的都走这里：立刻显示进行中，没结束再点无效
     VoidCallback run(Future<void> Function() action) =>
         () => unawaited(busy.run(action, system: true));
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: ChatBubble(
-        isSent: message.isSent,
-        status: message.status,
-        burn: message.burn,
-        child: ListenableBuilder(
-          listenable: Listenable.merge([
-            busy,
-            if (path != null) _missingOf(path),
-          ]),
-          builder: (context, _) {
-            final missing = path != null && _missingOf(path).value;
-            return FileMessageBody(
-              name: file.safeName,
-              size: file.size,
-              isSent: message.isSent,
-              isDirect: file.isDirect,
-              localPath: path,
-              localMissing: missing,
-              downloadProgress: download?.progress,
-              downloadTotal: download?.total,
-              downloadError: download?.error,
-              busy: busy.showing,
-              onDownload:
-                  message.isSent ||
-                      path != null ||
-                      download != null ||
-                      file.isDirect
-                  ? null
-                  : run(() => _download(message)),
-              onCancelDownload: download != null && !download.failed
-                  ? () => _files.cancel(download.id)
-                  : null,
-              onRetry: download != null && download.failed
-                  ? run(() => _download(message))
-                  : null,
-              onDismiss: download != null && download.failed
-                  ? () => _files.cancel(download.id)
-                  : null,
-              onReveal: path != null && !missing
-                  ? run(() => _reveal(path))
-                  : null,
-              onViewImage: path == null
-                  ? null
-                  : (rect, token) => _viewImage(message.id, rect, token),
-              onCopyImage: path != null ? run(() => _copyImage(path)) : null,
-              onSaveImage: path != null
-                  ? run(() => _saveImage(path, file.safeName))
-                  : null,
-              onOpen: path != null && !missing
-                  ? run(() => _openFile(path))
-                  : null,
-            );
-          },
-        ),
+    return ChatBubble(
+      isSent: message.isSent,
+      status: message.status,
+      burn: message.burn,
+      child: ListenableBuilder(
+        listenable: Listenable.merge([
+          busy,
+          if (path != null) _missingOf(path),
+        ]),
+        builder: (context, _) {
+          final missing = path != null && _missingOf(path).value;
+          return FileMessageBody(
+            name: file.safeName,
+            size: file.size,
+            isSent: message.isSent,
+            isDirect: file.isDirect,
+            localPath: path,
+            localMissing: missing,
+            downloadProgress: download?.progress,
+            downloadTotal: download?.total,
+            downloadError: download?.error,
+            busy: busy.showing,
+            onDownload:
+                message.isSent ||
+                    path != null ||
+                    download != null ||
+                    file.isDirect
+                ? null
+                : run(() => _download(message)),
+            onCancelDownload: download != null && !download.failed
+                ? () => _files.cancel(download.id)
+                : null,
+            onRetry: download != null && download.failed
+                ? run(() => _download(message))
+                : null,
+            onDismiss: download != null && download.failed
+                ? () => _files.cancel(download.id)
+                : null,
+            onReveal: path != null && !missing
+                ? run(() => _reveal(path))
+                : null,
+            onViewImage: path == null
+                ? null
+                : (rect, token) => _viewImage(message.id, rect, token),
+            onCopyImage: path != null ? run(() => _copyImage(path)) : null,
+            onSaveImage: path != null
+                ? run(() => _saveImage(path, file.safeName))
+                : null,
+            onOpen: path != null && !missing
+                ? run(() => _openFile(path))
+                : null,
+          );
+        },
       ),
     );
   }
