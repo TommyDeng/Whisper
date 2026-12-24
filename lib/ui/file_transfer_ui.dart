@@ -652,42 +652,7 @@ class VideoMessageCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               mainAxisSize: MainAxisSize.min,
               children: [
-                AspectRatio(
-                  aspectRatio: 16 / 9,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: context.colors.bg,
-                      borderRadius: AppTheme.innerCorners,
-                    ),
-                    child: Center(
-                      child: AnimatedContainer(
-                        duration: Motion.fast,
-                        width: 48,
-                        height: 48,
-                        decoration: BoxDecoration(
-                          color: layerTint(
-                            context,
-                            context.colors.border,
-                            states,
-                          ),
-                          shape: BoxShape.circle,
-                        ),
-                        child: busy
-                            ? Center(
-                                child: BusySpinner(
-                                  size: 20,
-                                  color: context.colors.text,
-                                ),
-                              )
-                            : Icon(
-                                Icons.play_arrow_rounded,
-                                size: 28,
-                                color: context.colors.text,
-                              ),
-                      ),
-                    ),
-                  ),
-                ),
+                _VideoScreen(states: states, busy: busy),
                 const SizedBox(height: 8),
                 Row(
                   children: [
@@ -709,6 +674,55 @@ class VideoMessageCard extends StatelessWidget {
                   ],
                 ),
               ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// 视频卡片的画面区和播放键。和看大图一样，影像周围始终是暗的，不跟着系统切换。
+class _VideoScreen extends StatelessWidget {
+  const _VideoScreen({required this.states, required this.busy});
+
+  /// 整张卡片的悬停、按下。
+  final Set<WidgetState> states;
+  final bool busy;
+
+  @override
+  Widget build(BuildContext context) {
+    return Theme(
+      data: AppTheme.dark,
+      child: Builder(
+        builder: (context) {
+          final colors = context.colors;
+          return AspectRatio(
+            key: const ValueKey('video-screen'),
+            aspectRatio: 16 / 9,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: colors.bg,
+                borderRadius: AppTheme.innerCorners,
+              ),
+              child: Center(
+                child: AnimatedContainer(
+                  duration: Motion.fast,
+                  width: 48,
+                  height: 48,
+                  decoration: BoxDecoration(
+                    color: layerTint(context, colors.border, states),
+                    shape: BoxShape.circle,
+                  ),
+                  child: busy
+                      ? Center(child: BusySpinner(size: 20, color: colors.text))
+                      : Icon(
+                          Icons.play_arrow_rounded,
+                          size: 28,
+                          color: colors.text,
+                        ),
+                ),
+              ),
             ),
           );
         },

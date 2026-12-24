@@ -34,6 +34,7 @@ import 'package:whisper/ui/chat_screen.dart';
 import 'package:whisper/ui/chat_text.dart';
 import 'package:whisper/ui/confirm_dialog.dart';
 import 'package:whisper/ui/contacts_list.dart';
+import 'package:whisper/ui/file_transfer_ui.dart';
 import 'package:whisper/ui/image_viewer.dart';
 import 'package:whisper/ui/main_app.dart';
 import 'package:whisper/ui/safety_code_dialog.dart';
@@ -693,6 +694,83 @@ void main() {
     final switched = await shoot(Brightness.dark, Brightness.light);
     expect(listEquals(dark, light), isTrue);
     expect(listEquals(dark, switched), isTrue);
+    await finish(tester);
+  });
+
+  testWidgets('视频卡片的画面区不跟着系统变，平时、悬停、按下、进行中都一样', (tester) async {
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    final screen = find.byKey(const ValueKey('video-screen'));
+
+    /// 画面区（避开圆角和按下时缩小的边）和整个窗口的像素。
+    Future<(List<int>, Uint8List)> shoot(
+      Brightness from,
+      Brightness to,
+      String state,
+    ) async {
+      tester.platformDispatcher.platformBrightnessTestValue = from;
+      await tester.pumpWidget(const SizedBox());
+      await mouse.moveTo(Offset.zero);
+      await _show(
+        tester,
+        Center(
+          child: VideoMessageCard(
+            name: '生日.mp4',
+            size: 9000,
+            onPlay: () {},
+            busy: state == '进行中',
+          ),
+        ),
+      );
+      final area = tester.getRect(screen).deflate(8);
+      if (state == '悬停' || state == '按下') await mouse.moveTo(area.center);
+      if (state == '按下') await mouse.down(area.center);
+      await _settle(tester);
+      await _switchTo(tester, to);
+      // 停久了会弹出悬停说明盖在画面上，它是跟着系统的，先收起来
+      Tooltip.dismissAllToolTips();
+      await _settle(tester);
+      expect(find.text('用系统播放器打开'), findsNothing);
+      final all = await _pixels(tester);
+      if (state == '按下') await mouse.up();
+      return (
+        [
+          for (var y = area.top.ceil(); y < area.bottom.floor(); y++)
+            ...all.sublist(
+              (y * 1000 + area.left.ceil()) * 4,
+              (y * 1000 + area.right.floor()) * 4,
+            ),
+        ],
+        all,
+      );
+    }
+
+    final seen = <List<int>>[];
+    for (final state in ['平时', '悬停', '按下', '进行中']) {
+      final (dark, darkAll) = await shoot(
+        Brightness.dark,
+        Brightness.dark,
+        state,
+      );
+      final (light, lightAll) = await shoot(
+        Brightness.light,
+        Brightness.light,
+        state,
+      );
+      final (switched, _) = await shoot(
+        Brightness.dark,
+        Brightness.light,
+        state,
+      );
+      expect(listEquals(dark, light), isTrue, reason: state);
+      expect(listEquals(dark, switched), isTrue, reason: '$state，切换后');
+      expect(listEquals(darkAll, lightAll), isFalse, reason: '外框和文字照旧跟着系统');
+      // 角上是画面底色
+      expect(Color.fromARGB(255, dark[0], dark[1], dark[2]), AppColors.dark.bg);
+      for (final other in seen) {
+        expect(listEquals(dark, other), isFalse, reason: '$state 要看得出来');
+      }
+      seen.add(dark);
+    }
     await finish(tester);
   });
 
