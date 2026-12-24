@@ -298,6 +298,9 @@ class FileShareService {
     _notify(sessionId);
   }
 
+  /// 应用退出前调用，见 [FileDirectService.shutdown]。
+  Future<void> shutdown() async => direct?.shutdown();
+
   /// 取消全部传输（清空全部数据时调用）。
   void reset() {
     final all = [..._uploads.values, ..._downloads.values];

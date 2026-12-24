@@ -72,7 +72,14 @@ class AppServices {
   final uiFocus = UiFocus();
 
   /// 关到托盘、托盘菜单、任务栏闪烁。
-  late final AppWindow window = AppWindow(uiFocus);
+  late final AppWindow window = AppWindow(
+    uiFocus,
+    // 还没启动过就没有通话和传输，不必为了退出把服务都建起来
+    beforeQuit: () async {
+      if (_starting == null) return;
+      await Future.wait([calls.shutdown(), files.shutdown()]);
+    },
+  );
 
   /// 文件：双方在线时走 WebRTC 数据通道直传；离线或直连失败且用户确认后走中转。
   /// 粘贴发出和自动接收的聊天图片放在这里。

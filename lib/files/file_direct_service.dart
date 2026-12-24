@@ -377,6 +377,15 @@ class FileDirectService {
     _notify();
   }
 
+  /// 应用退出前调用：中断进行中的直传，等连接真正关掉才返回。已收到的部分留着，
+  /// 下次可以续传。带着没关的连接退出，原生层会崩溃，见 [CallService.shutdown]。
+  Future<void> shutdown() async {
+    final live = _live;
+    if (live == null) return;
+    live.fail(const FileTransferException('failed'));
+    await _endLive(reason: FileDirectSignal.reasonFailed);
+  }
+
   Future<void> dispose() async {
     _disposed = true;
     reset();

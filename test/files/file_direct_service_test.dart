@@ -472,6 +472,34 @@ void main() {
     expect(await partOf(target).exists(), isTrue);
   });
 
+  for (final sender in [true, false]) {
+    test('传到一半退出应用（${sender ? '发送方' : '接收方'}）：连接关掉才返回，保留临时文件', () async {
+      final file = await source('a.bin', FileCipher.chunkSize + 50);
+      final target = File('${dir.path}/saved.bin');
+      links.alice.gate = Completer<void>();
+      final sent = alice.send(contact: aliceView, file: file);
+      await _until(() => bob.incoming(bobView.sessionId).isNotEmpty, what: '来传');
+      final received = bob.accept(
+        bob.incoming(bobView.sessionId).single.id,
+        target,
+      );
+      final ended = Future.wait([
+        expectLater(sent, throwsA(isA<FileTransferException>())),
+        expectLater(received, throwsA(isA<FileTransferException>())),
+      ]);
+      await _settle();
+      await (sender ? alice : bob).shutdown();
+      expect((sender ? links.alice : links.bob).closed, isTrue);
+
+      links.alice.gate!.complete();
+      await ended;
+      expect(await target.exists(), isFalse);
+      expect(await partOf(target).exists(), isTrue);
+    });
+  }
+
+  test('没有传输时退出：直接返回', () => alice.shutdown());
+
   test('密文被改：接收方以 corrupt 失败并删除临时文件', () async {
     final file = await source('a.bin', 2048);
     final target = File('${dir.path}/saved.bin');
