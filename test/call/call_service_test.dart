@@ -15,6 +15,9 @@ class FakeTransport implements CallTransport {
   /// false 时 [send] 返回 null（没连上中继）。
   bool connected = true;
 
+  /// 设置后 [send] 一直等到它完成。
+  Completer<void>? sendGate;
+
   final _incoming = StreamController<IncomingCallSignal>.broadcast();
   final _dropped = StreamController<({String sessionId, String id})>.broadcast();
   int _next = 0;
@@ -22,6 +25,7 @@ class FakeTransport implements CallTransport {
   @override
   Future<String?> send(Contact contact, String body) async {
     if (!connected) return null;
+    if (sendGate != null) await sendGate!.future;
     final id = 'm${_next++}';
     sent.add((contact: contact, signal: CallSignal.decode(body)!, id: id));
     return id;
@@ -59,6 +63,9 @@ class FakeMedia implements CallMedia {
 
   /// 设置后 acceptAnswer / acceptOffer 要等它完成才返回。
   Completer<void>? gate;
+
+  /// 设置后 [close] 要等它完成才返回。
+  Completer<void>? closeGate;
 
   bool closed = false;
   bool muted = false;
@@ -126,6 +133,7 @@ class FakeMedia implements CallMedia {
 
   @override
   Future<void> close() async {
+    if (closeGate != null) await closeGate!.future;
     closed = true;
   }
 
@@ -755,6 +763,56 @@ void main() {
       expect(service.snapshot.endReason, CallEndReason.hangup);
       expect(media.log, ['createOffer']);
       expect(transport.kinds, [CallSignal.kindOffer, CallSignal.kindEnd]);
+    });
+
+    test('shutdown：通话中则通知对方，并等连接真正关掉才返回', () async {
+      await call();
+      final gate = medias.single.closeGate = Completer<void>();
+      var done = false;
+      final shutdown = service.shutdown().then((_) => done = true);
+      await _settle();
+
+      expect(transport.ofKind(CallSignal.kindEnd).single.signal.reason, CallSignal.reasonHangup);
+      expect(service.snapshot.phase, CallPhase.ended);
+      expect(done, isFalse, reason: '连接还没关掉就退出会崩溃');
+
+      gate.complete();
+      await shutdown;
+      expect(medias.single.closed, isTrue);
+    });
+
+    test('shutdown：刚挂断、连接还在关时也要等它关完', () async {
+      await call();
+      final gate = medias.single.closeGate = Completer<void>();
+      await service.hangup();
+      var done = false;
+      final shutdown = service.shutdown().then((_) => done = true);
+      await _settle();
+      expect(done, isFalse);
+
+      gate.complete();
+      await shutdown;
+      expect(medias.single.closed, isTrue);
+    });
+
+    test('shutdown：信令发不出去也照样关掉连接', () async {
+      await call();
+      transport.sendGate = Completer<void>();
+      await service.shutdown(sendTimeout: const Duration(milliseconds: 20));
+
+      expect(medias.single.closed, isTrue);
+      expect(service.snapshot.phase, CallPhase.ended);
+      expect(service.snapshot.endReason, CallEndReason.hangup);
+    });
+
+    test('shutdown：来电响铃时按拒接处理；没有通话时直接返回', () async {
+      await service.shutdown();
+      expect(transport.sent, isEmpty);
+
+      await ring();
+      await service.shutdown();
+      expect(transport.ofKind(CallSignal.kindEnd).single.signal.reason, CallSignal.reasonReject);
+      expect(service.snapshot.phase, CallPhase.ended);
     });
 
     test('dispose：通话中则发 end(hangup) 并关闭媒体，之后不再处理信令', () async {

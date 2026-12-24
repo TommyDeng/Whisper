@@ -13,9 +13,14 @@ import 'window_attention.dart';
 
 /// 托盘和关闭行为。测试里不要调用 [init]，避免插件通道。
 class AppWindow with WindowListener, TrayListener {
-  AppWindow(this.focus);
+  AppWindow(this.focus, {this.beforeQuit});
 
   final UiFocus focus;
+
+  /// 退出前的收尾（挂断通话、中断直传）。最多等 [_beforeQuitLimit]，失败也照样退出。
+  final Future<void> Function()? beforeQuit;
+  static const _beforeQuitLimit = Duration(seconds: 3);
+
   var _ready = false;
   var _quitting = false;
 
@@ -97,6 +102,9 @@ class AppWindow with WindowListener, TrayListener {
     if (_quitting) return;
     _quitting = true;
     _blinker.stop();
+    try {
+      await beforeQuit?.call().timeout(_beforeQuitLimit);
+    } catch (_) {}
     try {
       await windowManager.setPreventClose(false);
     } catch (_) {}

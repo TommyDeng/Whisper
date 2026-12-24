@@ -196,6 +196,9 @@ class CallService {
   CallSnapshot _snapshot = const CallSnapshot();
   CallMedia? _media;
 
+  /// 正在关闭的音频连接，[shutdown] 要等它们关完。
+  final _closingMedia = <Future<void>>{};
+
   Timer? _ringTimer;
   Timer? _connectTimer;
 
@@ -417,18 +420,32 @@ class CallService {
     }
   }
 
+  /// 结束当前通话（如果有），并等音频连接真正关掉才返回。应用退出前必须调用：
+  /// 带着没关的连接退出，原生层拆 WebRTC 时会回调已经释放的对象，进程崩溃
+  /// （ucrtbase.dll，0xc0000409）。
+  ///
+  /// 通知对方最多等 [sendTimeout]，发不出去也照样结束。
+  Future<void> shutdown({
+    Duration sendTimeout = const Duration(seconds: 1),
+  }) async {
+    if (_disposed) return;
+    if (_hasCall) {
+      final incoming = _snapshot.phase == CallPhase.incoming;
+      await (incoming ? decline() : hangup()).timeout(
+        sendTimeout,
+        onTimeout: () {},
+      );
+      if (_hasCall) {
+        _end(incoming ? CallEndReason.declined : CallEndReason.hangup);
+      }
+    }
+    await Future.wait(_closingMedia.toList());
+  }
+
   /// 结束当前通话（如果有，按挂断处理）并停止监听 [transport]。
   Future<void> dispose() async {
     if (_disposed) return;
-
-    final phase = _snapshot.phase;
-    if (phase == CallPhase.outgoing ||
-        phase == CallPhase.connecting ||
-        phase == CallPhase.active) {
-      await hangup();
-    } else if (phase == CallPhase.incoming) {
-      await decline();
-    }
+    await shutdown();
 
     _disposed = true;
     for (final subscription in _transportSubscriptions) {
@@ -477,7 +494,10 @@ class CallService {
     _mediaSubscriptions.clear();
     final media = _media;
     _media = null;
-    if (media != null) unawaited(media.close());
+    if (media == null) return;
+    final closing = media.close().catchError((Object _) {});
+    _closingMedia.add(closing);
+    unawaited(closing.whenComplete(() => _closingMedia.remove(closing)));
   }
 
   void _subscribeMedia(CallMedia media, String callId) {
