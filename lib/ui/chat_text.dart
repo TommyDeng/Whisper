@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'app_theme.dart';
+import 'term_menu.dart';
 
 /// 文字里的一段：普通文字，或一个链接。
 class TextPiece {
@@ -112,6 +113,7 @@ class MessageText extends StatefulWidget {
     super.key,
     required this.style,
     required this.linkColor,
+    this.selectionColor,
     this.onLinkOpenFailed,
     this.openLink = openExternalLink,
   });
@@ -119,6 +121,9 @@ class MessageText extends StatefulWidget {
   final String text;
   final TextStyle style;
   final Color linkColor;
+
+  /// 选中文字的底；不给就用主题的。
+  final Color? selectionColor;
 
   /// 链接没打开时调用，给用户提示。
   final VoidCallback? onLinkOpenFailed;
@@ -185,7 +190,6 @@ class _MessageTextState extends State<MessageText> {
   TextSpan _buildSpan() {
     var linkIndex = 0;
     return TextSpan(
-      style: widget.style,
       children: [
         for (final piece in _pieces)
           if (!piece.isLink)
@@ -263,13 +267,17 @@ class _MessageTextState extends State<MessageText> {
       },
       child: SelectableText.rich(
         _buildSpan(),
+        // 样式不放进内容里：内容一变，选中的字和开着的右键菜单就没了，
+        // 而系统切换深浅只该换颜色
+        style: widget.style,
+        selectionColor: widget.selectionColor,
         contextMenuBuilder: _contextMenu,
       ),
     );
   }
 }
 
-/// 终端风格的右键菜单：面板底、细描边，每项悬停变亮；`onPressed` 为 null 的变暗、点不了。
+/// 文字的右键菜单，样子和 [showTermMenu] 弹出的一样；`onPressed` 为 null 的变暗、点不了。
 class TermContextMenu extends StatelessWidget {
   const TermContextMenu({super.key, required this.anchor, required this.items});
 
@@ -293,70 +301,28 @@ class TermContextMenu extends StatelessWidget {
           ),
         ),
         child: Container(
-          constraints: const BoxConstraints(minWidth: 140),
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          decoration: const BoxDecoration(
-            color: AppTheme.panel,
-            borderRadius: AppTheme.corners,
-            border: Border.fromBorderSide(BorderSide(color: AppTheme.border)),
-            boxShadow: AppTheme.popupShadow,
-          ),
-          child: IntrinsicWidth(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final item in items)
-                  _TermMenuItem(
-                    label: item.label ?? '',
-                    onPressed: item.onPressed,
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _TermMenuItem extends StatefulWidget {
-  const _TermMenuItem({required this.label, required this.onPressed});
-
-  final String label;
-  final VoidCallback? onPressed;
-
-  @override
-  State<_TermMenuItem> createState() => _TermMenuItemState();
-}
-
-class _TermMenuItemState extends State<_TermMenuItem> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = widget.onPressed != null;
-    final active = enabled && _hovered;
-    return MouseRegion(
-      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onPressed,
-        child: AnimatedContainer(
-          duration: Motion.fast,
-          color: active ? AppTheme.accentSoft : Colors.transparent,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          child: Text(
-            widget.label,
-            style: TextStyle(
-              color: active
-                  ? AppTheme.accent
-                  : enabled
-                  ? AppTheme.text
-                  : AppTheme.text3,
-              fontSize: 13.5,
+          constraints: const BoxConstraints(minWidth: 160),
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          decoration: context.colors.popupDecoration(),
+          // 菜单直接挂在最上层，没有 Material 就拿不到主题的字体
+          child: Material(
+            type: MaterialType.transparency,
+            child: IntrinsicWidth(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final item in items)
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: item.onPressed,
+                      child: TermMenuRow(
+                        label: item.label ?? '',
+                        enabled: item.onPressed != null,
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
         ),

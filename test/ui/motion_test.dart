@@ -25,7 +25,7 @@ void main() {
 
     final gesture = await tester.startGesture(tester.getCenter(button));
     await tester.pump(const Duration(milliseconds: 50));
-    expect(_scaleIn(tester, button), Motion.pressedScale);
+    expect(_scaleIn(tester, button), Motion.widePressedScale);
 
     await gesture.up();
     await tester.pumpAndSettle();
@@ -103,11 +103,8 @@ void main() {
           builder: (context) => TextButton(
             onPressed: () => showTermDialog<void>(
               context: context,
-              builder: (_) => const TermDialog(
-                title: '标题',
-                tag: 'TEST_',
-                content: Text('内容'),
-              ),
+              builder: (_) =>
+                  const TermDialog(title: '标题', content: Text('内容')),
             ),
             child: const Text('打开'),
           ),

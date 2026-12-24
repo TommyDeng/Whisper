@@ -30,6 +30,7 @@ import 'clipboard_image.dart';
 import 'file_drop.dart';
 import 'file_transfer_ui.dart';
 import 'image_viewer.dart';
+import 'safety_code_dialog.dart';
 
 /// 聊天气泡
 class ChatBubble extends StatelessWidget {
@@ -43,6 +44,9 @@ class ChatBubble extends StatelessWidget {
   /// 阅后即焚的消息：对方读过之后两边都会删除。
   final bool burn;
 
+  /// 图片和视频自己就是一张卡片，外面不再套气泡。
+  final bool bare;
+
   const ChatBubble({
     super.key,
     this.text,
@@ -50,23 +54,28 @@ class ChatBubble extends StatelessWidget {
     required this.isSent,
     this.status,
     this.burn = false,
+    this.bare = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final (icon, tooltip, color) = switch (status) {
-      OutgoingStatus.sending => (Icons.schedule, '发送中', AppTheme.text3),
-      OutgoingStatus.sent => (Icons.done, '已发送', AppTheme.text3),
-      OutgoingStatus.delivered => (Icons.done_all, '已送达', AppTheme.text2),
-      OutgoingStatus.failed => (Icons.error_outline, '发送失败', AppTheme.alert),
-      null => (Icons.done, '', AppTheme.text3),
+      OutgoingStatus.sending => (Icons.schedule, '发送中', context.colors.text3),
+      OutgoingStatus.sent => (Icons.done, '已发送', context.colors.text3),
+      OutgoingStatus.delivered => (Icons.done_all, '已送达', context.colors.text2),
+      OutgoingStatus.failed => (
+        Icons.error_outline,
+        '发送失败',
+        context.colors.alertText,
+      ),
+      null => (Icons.done, '', context.colors.text3),
     };
-    const burnMark = Tooltip(
+    final burnMark = Tooltip(
       message: '阅后即焚：读过之后两边都会删除',
       child: Icon(
         Icons.local_fire_department_outlined,
         size: 14,
-        color: AppTheme.alert,
+        color: context.colors.alertText,
       ),
     );
     return Row(
@@ -90,28 +99,35 @@ class ChatBubble extends StatelessWidget {
               // 宽窗口里气泡不跟着无限变宽，一行太长不好读。
               maxWidth: math.min(MediaQuery.of(context).size.width * 0.7, 560),
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-            decoration: BoxDecoration(
-              color: isSent ? AppTheme.sentBg : AppTheme.raised,
-              borderRadius: AppTheme.corners,
-              border: Border.all(
-                color: isSent ? AppTheme.accent : AppTheme.border,
-              ),
-              boxShadow: isSent ? AppTheme.glow : null,
-            ),
+            padding: bare
+                ? null
+                : const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: bare
+                ? null
+                : BoxDecoration(
+                    color: isSent
+                        ? context.colors.sentBg
+                        : context.colors.raised,
+                    borderRadius: AppTheme.bubbleCorners(isSent: isSent),
+                  ),
             child:
                 child ??
                 MessageText(
                   text ?? '',
                   style: TextStyle(
-                    color: isSent ? AppTheme.sentText : AppTheme.text,
+                    color: isSent
+                        ? context.colors.sentText
+                        : context.colors.text,
                     fontSize: 14.5,
                     height: 1.45,
                     fontWeight: FontWeight.w400,
                   ),
-                  linkColor: AppTheme.accent,
-                  onLinkOpenFailed: () => ScaffoldMessenger.maybeOf(context)
-                      ?.showSnackBar(const SnackBar(content: Text('无法打开这个链接'))),
+                  linkColor: isSent
+                      ? context.colors.sentText
+                      : context.colors.link,
+                  selectionColor: isSent ? context.colors.sentSelection : null,
+                  onLinkOpenFailed: () =>
+                      showToast(context, '无法打开这个链接', error: true),
                 ),
           ),
         ),
@@ -135,10 +151,11 @@ class CallMessageBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final display = callRecordDisplay(record);
-    final textColor = isSent ? AppTheme.sentText : AppTheme.text;
-    final iconColor = display.alert
-        ? AppTheme.alert
-        : (isSent ? AppTheme.sentText : AppTheme.text2);
+    final textColor = isSent ? context.colors.sentText : context.colors.text;
+    // 自己的气泡里不用红色，意思由文字说
+    final iconColor = isSent
+        ? context.colors.sentText
+        : (display.alert ? context.colors.alertText : context.colors.text2);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -190,36 +207,6 @@ class CallMessageBody extends StatelessWidget {
   }
 }
 
-/// 向上翻聊天记录时右下角浮出的“回到底部”按钮。
-class _JumpToBottomButton extends StatelessWidget {
-  const _JumpToBottomButton({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: AppTheme.panel,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(22),
-        side: const BorderSide(color: AppTheme.border),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(22),
-        onTap: onTap,
-        child: const Padding(
-          padding: EdgeInsets.all(9),
-          child: Icon(
-            Icons.keyboard_arrow_down,
-            size: 24,
-            color: AppTheme.text2,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 /// 聊天界面
 class ChatScreen extends StatefulWidget {
   final String contactName;
@@ -247,6 +234,9 @@ class ChatScreen extends StatefulWidget {
   /// 把收到的消息标成已读之后调用，联系人列表用它刷新未读数。
   final VoidCallback? onRead;
 
+  /// 改了已验证标记之后调用，联系人列表跟着更新。
+  final VoidCallback? onContactChanged;
+
   const ChatScreen({
     super.key,
     required this.contactName,
@@ -263,6 +253,7 @@ class ChatScreen extends StatefulWidget {
     this.viewerWindow = const ViewerWindow(),
     this.onBack,
     this.onRead,
+    this.onContactChanged,
   });
 
   @override
@@ -294,6 +285,9 @@ class _ChatScreenState extends State<ChatScreen> {
   StreamSubscription<String>? _messageSub;
   StreamSubscription<String>? _fileSub;
   List<ChatMessage> _messages = [];
+
+  /// [_showUnsaved] 提前画出来、还没从库里读到的消息的 ID。
+  final _early = <String>{};
   Map<String, String> _localPaths = {};
 
   /// 本地文件是不是不在了（路径 → 结果）。在后台查，没查完先当作在；
@@ -324,7 +318,9 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     _messageSub = _messaging.updates.listen((sessionId) {
-      if (sessionId == _sessionId) unawaited(_loadMessages());
+      if (sessionId != _sessionId) return;
+      _showUnsaved();
+      unawaited(_loadMessages());
     });
     _fileSub = _files.updates.listen((sessionId) {
       if (sessionId != _sessionId) return;
@@ -343,6 +339,15 @@ class _ChatScreenState extends State<ChatScreen> {
     WidgetsBinding.instance.addPostFrameCallback(
       (_) => unawaited(_askQueued()),
     );
+  }
+
+  @override
+  void didUpdateWidget(ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 从联系人的右键菜单里改了已验证标记
+    if (widget.contact.isVerified != oldWidget.contact.isVerified) {
+      _verified = widget.contact.isVerified;
+    }
   }
 
   /// 窗口回到前台：不在的时候收到的消息这时才算读过。
@@ -397,6 +402,17 @@ class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
+  /// 刚按下发送的消息不等查库，下一帧就画出来。
+  void _showUnsaved() {
+    final unsaved = _messaging.unsavedMessages(_sessionId);
+    final merged = mergeUnsaved(_messages, unsaved);
+    if (!mounted || merged.length == _messages.length) return;
+    _early.addAll([for (final message in unsaved) message.id]);
+    setState(() => _messages = merged);
+    // 翻在上面看旧消息时也要看得到刚发的
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+  }
+
   /// 重新读取消息。更新来得很密时合并成一次接一次，不并发读库。
   Future<void> _loadMessages() async {
     if (_reloading) {
@@ -419,6 +435,15 @@ class _ChatScreenState extends State<ChatScreen> {
         } catch (_) {}
         await _checkNew(paths);
         if (!mounted) return;
+        // 查库期间又按了发送：这次的结果里可能没有那几条，先留着，下一次再说。
+        if (_reloadAgain) {
+          messages = mergeUnsaved(
+            messages,
+            _messages.where((message) => _early.contains(message.id)),
+          );
+        } else {
+          _early.clear();
+        }
         setState(() {
           _messages = messages;
           _localPaths = paths;
@@ -779,87 +804,20 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   void _toast(String text, {bool error = true}) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(text),
-        backgroundColor: error ? AppTheme.alertSoft : null,
-        shape: error
-            ? const RoundedRectangleBorder(
-                borderRadius: AppTheme.corners,
-                side: BorderSide(color: AppTheme.alert),
-              )
-            : null,
-      ),
-    );
+    if (mounted) showToast(context, text, error: error);
   }
 
   Future<void> _showSafetyCode() async {
-    final verified = await showTermDialog<bool>(
-      context: context,
-      builder: (context) => TermDialog(
-        title: '安全码',
-        tag: 'VERIFY_',
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('通过电话或当面，和对方核对这串安全码。两边一致，说明没有人冒充对方。'),
-            const SizedBox(height: 14),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: AppTheme.field,
-                borderRadius: AppTheme.corners,
-                border: Border.all(color: AppTheme.border),
-              ),
-              child: SelectableText(
-                widget.contact.safetyCode,
-                textAlign: TextAlign.center,
-                style: AppTheme.mono(
-                  color: _verified ? AppTheme.accent : AppTheme.amber,
-                  size: 15,
-                  weight: FontWeight.w600,
-                  letterSpacing: 1.5,
-                  height: 1.6,
-                ),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('关闭'),
-          ),
-          BusyAction(
-            onRun: () async {
-              final next = !_verified;
-              try {
-                await ContactStore.updateContactVerification(
-                  widget.contact.deviceId,
-                  next,
-                );
-              } catch (_) {
-                _toast('没有保存成功，请再试一次。');
-                return;
-              }
-              if (context.mounted) Navigator.of(context).pop(next);
-            },
-            builder: (context, onPressed, busy) => _verified
-                ? OutlinedButton(
-                    onPressed: onPressed,
-                    child: BusyLabel('取消已验证标记', busy: busy),
-                  )
-                : FilledButton(
-                    onPressed: onPressed,
-                    child: BusyLabel('已核对一致', busy: busy),
-                  ),
-          ),
-        ],
-      ),
+    final contact = widget.contact.copyWith(isVerified: _verified);
+    final verified = await showSafetyCodeDialog(
+      context,
+      contact,
+      save: (verified) =>
+          ContactStore.updateContactVerification(contact.deviceId, verified),
     );
-    if (verified != null && mounted) setState(() => _verified = verified);
+    if (verified == null || !mounted) return;
+    setState(() => _verified = verified);
+    widget.onContactChanged?.call();
   }
 
   Future<void> _toggleBurn() async {
@@ -870,14 +828,9 @@ class _ChatScreenState extends State<ChatScreen> {
     );
     if (!mounted) return;
     setState(() => _burn = enabled);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          enabled
-              ? '阅后即焚已开启：之后你发出的消息，对方读过后两边都会删除。'
-              : '阅后即焚已关闭。已经发出的阅后即焚消息不受影响。',
-        ),
-      ),
+    _toast(
+      enabled ? '阅后即焚已开启：之后你发出的消息，对方读过后两边都会删除。' : '阅后即焚已关闭。已经发出的阅后即焚消息不受影响。',
+      error: false,
     );
   }
 
@@ -900,9 +853,7 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       await AppServices.instance.calls.start(widget.contact);
     } on StateError {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('已有一通通话在进行')));
+      _toast('已有一通通话在进行', error: false);
     }
   }
 
@@ -911,7 +862,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final uploads = _files.uploads(_sessionId);
     final incoming = _files.incoming(_sessionId);
     return Scaffold(
-      backgroundColor: AppTheme.bg,
+      backgroundColor: context.colors.bg,
       body: FileDropTarget(
         onHover: (hover) {
           if (!mounted || hover == _dropHover) return;
@@ -933,15 +884,15 @@ class _ChatScreenState extends State<ChatScreen> {
       child: Container(
         margin: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: AppTheme.scrim,
-          borderRadius: AppTheme.corners,
-          border: Border.all(color: AppTheme.accent, width: 2),
+          color: context.colors.overlay,
+          borderRadius: AppTheme.cardCorners,
+          border: Border.all(color: context.colors.text2, width: 2),
         ),
         alignment: Alignment.center,
         child: Text(
           _burn ? '阅后即焚开着时不能发文件' : '松手添加',
           style: TextStyle(
-            color: _burn ? AppTheme.alert : AppTheme.accent,
+            color: _burn ? context.colors.amber : context.colors.text,
             fontSize: 16,
           ),
         ),
@@ -1036,10 +987,10 @@ class _ChatScreenState extends State<ChatScreen> {
     final online = _messaging.peerOnline(_sessionId);
     return Container(
       height: 64,
-      padding: EdgeInsets.only(left: widget.onBack == null ? 24 : 8, right: 12),
-      decoration: const BoxDecoration(
-        color: AppTheme.panel,
-        border: Border(bottom: BorderSide(color: AppTheme.divider)),
+      padding: const EdgeInsets.only(left: 8, right: 12),
+      decoration: BoxDecoration(
+        color: context.colors.panel,
+        border: Border(bottom: BorderSide(color: context.colors.divider)),
       ),
       child: Row(
         children: [
@@ -1056,63 +1007,69 @@ class _ChatScreenState extends State<ChatScreen> {
               alignment: Alignment.centerLeft,
               child: Tooltip(
                 message: '查看安全码',
-                child: InkWell(
-                  onTap: () =>
+                child: Pressable(
+                  onPressed: () =>
                       unawaited(_busy.of('safety').run(_showSafetyCode)),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ContactMark(
-                        name: widget.contactName,
-                        online: online,
-                        size: 36,
-                      ),
-                      const SizedBox(width: 12),
-                      Flexible(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    widget.contactName,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: AppTheme.text,
-                                      fontSize: 16,
-                                      fontWeight: FontWeight.w600,
+                  scale: Motion.widePressedScale,
+                  builder: (context, states) => Container(
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: states.contains(WidgetState.hovered)
+                          ? context.colors.hoverTint
+                          : null,
+                      borderRadius: AppTheme.corners,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ContactMark(name: widget.contactName, online: online),
+                        const SizedBox(width: 12),
+                        Flexible(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      widget.contactName,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: context.colors.text,
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w600,
+                                      ),
                                     ),
                                   ),
-                                ),
-                                const SizedBox(width: 6),
-                                SecurityIcon(status: _security, size: 14),
-                              ],
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              '${_verified ? '已验证' : '未验证'} · $_linkText',
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: _verified
-                                    ? AppTheme.text2
-                                    : AppTheme.amber,
-                                fontSize: 12,
+                                  const SizedBox(width: 6),
+                                  SecurityIcon(status: _security, size: 14),
+                                ],
                               ),
-                            ),
-                          ],
+                              const SizedBox(height: 2),
+                              Text(
+                                '${_verified ? '已验证' : '未验证'} · $_linkText',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: _verified
+                                      ? context.colors.text2
+                                      : context.colors.amber,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
           ),
           const SizedBox(width: 8),
-          SquareIconButton(
+          TermIconButton(
             tooltip: '语音通话',
             icon: Icons.call_outlined,
             onPressed: () => unawaited(_busy.of('call').run(_startCall)),
@@ -1123,7 +1080,7 @@ class _ChatScreenState extends State<ChatScreen> {
             icon: _burn
                 ? Icons.local_fire_department
                 : Icons.local_fire_department_outlined,
-            color: _burn ? AppTheme.alert : AppTheme.text2,
+            color: _burn ? context.colors.alertText : null,
             onPressed: () => unawaited(_busy.of('burn').run(_toggleBurn)),
           ),
         ],
@@ -1132,28 +1089,28 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Widget _buildMessages() {
-    if (_isLoading) {
+    if (_isLoading && _messages.isEmpty) {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
     }
     if (_messages.isEmpty) {
-      return const Center(
+      return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.lock_outline, size: 32, color: AppTheme.text3),
-            SizedBox(height: 14),
+            Icon(Icons.lock_outline, size: 32, color: context.colors.text2),
+            const SizedBox(height: 12),
             Text(
               '暂无消息',
               style: TextStyle(
-                color: AppTheme.text,
+                color: context.colors.text,
                 fontSize: 15,
                 fontWeight: FontWeight.w600,
               ),
             ),
-            SizedBox(height: 6),
+            const SizedBox(height: 4),
             Text(
               '消息端到端加密，只有你们两人能看到',
-              style: TextStyle(color: AppTheme.text2, fontSize: 12.5),
+              style: TextStyle(color: context.colors.text2, fontSize: 12.5),
             ),
           ],
         ),
@@ -1163,42 +1120,72 @@ class _ChatScreenState extends State<ChatScreen> {
       children: [
         ListView.builder(
           controller: _scrollController,
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
           reverse: true,
           itemCount: _messages.length,
-          itemBuilder: _buildMessageItem,
+          // 来了新消息，已有的气泡只挪位置，不重新建
+          findChildIndexCallback: (key) {
+            final id = (key as ValueKey<String>).value;
+            final index = _messages.lastIndexWhere((m) => m.id == id);
+            return index < 0 ? null : _messages.length - 1 - index;
+          },
+          itemBuilder: (context, index) {
+            final position = _messages.length - 1 - index;
+            final message = _messages[position];
+            final previous = position == 0 ? null : _messages[position - 1];
+            return Padding(
+              key: ValueKey(message.id),
+              // 同一个人连着发的挨近一点
+              padding: EdgeInsets.only(
+                top: previous == null
+                    ? 0
+                    : previous.isSent == message.isSent
+                    ? 4
+                    : 12,
+              ),
+              child: _buildMessage(message),
+            );
+          },
         ),
         if (_showJumpToBottom)
           Positioned(
-            right: 18,
-            bottom: 14,
-            child: _JumpToBottomButton(onTap: _jumpToBottom),
+            right: 16,
+            bottom: 12,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                boxShadow: context.colors.popupShadow,
+              ),
+              child: RoundIconButton(
+                tooltip: '回到底部',
+                icon: Icons.keyboard_arrow_down,
+                size: 40,
+                hitSize: 40,
+                iconSize: 24,
+                background: context.colors.raised,
+                foreground: context.colors.text,
+                onPressed: _jumpToBottom,
+              ),
+            ),
           ),
       ],
     );
   }
 
-  Widget _buildMessageItem(BuildContext context, int index) {
-    final message = _messages[_messages.length - 1 - index];
+  Widget _buildMessage(ChatMessage message) {
     final call = message.call;
     if (call != null) {
-      return Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: ChatBubble(
-          isSent: call.outgoing,
-          child: CallMessageBody(record: call, isSent: call.outgoing),
-        ),
+      return ChatBubble(
+        isSent: call.outgoing,
+        child: CallMessageBody(record: call, isSent: call.outgoing),
       );
     }
     if (message.file != null) return _buildFileItem(message);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: ChatBubble(
-        text: message.text ?? '（这条消息无法解密）',
-        isSent: message.isSent,
-        status: message.status,
-        burn: message.burn,
-      ),
+    return ChatBubble(
+      text: message.text ?? '（这条消息无法解密）',
+      isSent: message.isSent,
+      status: message.status,
+      burn: message.burn,
     );
   }
 
@@ -1210,63 +1197,63 @@ class _ChatScreenState extends State<ChatScreen> {
     // 点了要调系统接口的都走这里：立刻显示进行中，没结束再点无效
     VoidCallback run(Future<void> Function() action) =>
         () => unawaited(busy.run(action, system: true));
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 12),
-      child: ChatBubble(
-        isSent: message.isSent,
-        status: message.status,
-        burn: message.burn,
-        child: ListenableBuilder(
-          listenable: Listenable.merge([
-            busy,
-            if (path != null) _missingOf(path),
-          ]),
-          builder: (context, _) {
-            final missing = path != null && _missingOf(path).value;
-            return FileMessageBody(
-              name: file.safeName,
-              size: file.size,
-              isSent: message.isSent,
-              isDirect: file.isDirect,
-              localPath: path,
-              localMissing: missing,
-              downloadProgress: download?.progress,
-              downloadTotal: download?.total,
-              downloadError: download?.error,
-              busy: busy.showing,
-              onDownload:
-                  message.isSent ||
-                      path != null ||
-                      download != null ||
-                      file.isDirect
-                  ? null
-                  : run(() => _download(message)),
-              onCancelDownload: download != null && !download.failed
-                  ? () => _files.cancel(download.id)
-                  : null,
-              onRetry: download != null && download.failed
-                  ? run(() => _download(message))
-                  : null,
-              onDismiss: download != null && download.failed
-                  ? () => _files.cancel(download.id)
-                  : null,
-              onReveal: path != null && !missing
-                  ? run(() => _reveal(path))
-                  : null,
-              onViewImage: path == null
-                  ? null
-                  : (rect, token) => _viewImage(message.id, rect, token),
-              onCopyImage: path != null ? run(() => _copyImage(path)) : null,
-              onSaveImage: path != null
-                  ? run(() => _saveImage(path, file.safeName))
-                  : null,
-              onOpen: path != null && !missing
-                  ? run(() => _openFile(path))
-                  : null,
-            );
-          },
-        ),
-      ),
+    return ListenableBuilder(
+      listenable: Listenable.merge([busy, if (path != null) _missingOf(path)]),
+      builder: (context, _) {
+        final missing = path != null && _missingOf(path).value;
+        return ChatBubble(
+          isSent: message.isSent,
+          status: message.status,
+          burn: message.burn,
+          bare:
+              path != null &&
+              !missing &&
+              download == null &&
+              (isImageFileName(file.safeName) ||
+                  isVideoFileName(file.safeName)),
+          child: FileMessageBody(
+            name: file.safeName,
+            size: file.size,
+            isSent: message.isSent,
+            isDirect: file.isDirect,
+            localPath: path,
+            localMissing: missing,
+            downloadProgress: download?.progress,
+            downloadTotal: download?.total,
+            downloadError: download?.error,
+            busy: busy.showing,
+            onDownload:
+                message.isSent ||
+                    path != null ||
+                    download != null ||
+                    file.isDirect
+                ? null
+                : run(() => _download(message)),
+            onCancelDownload: download != null && !download.failed
+                ? () => _files.cancel(download.id)
+                : null,
+            onRetry: download != null && download.failed
+                ? run(() => _download(message))
+                : null,
+            onDismiss: download != null && download.failed
+                ? () => _files.cancel(download.id)
+                : null,
+            onReveal: path != null && !missing
+                ? run(() => _reveal(path))
+                : null,
+            onViewImage: path == null
+                ? null
+                : (rect, token) => _viewImage(message.id, rect, token),
+            onCopyImage: path != null ? run(() => _copyImage(path)) : null,
+            onSaveImage: path != null
+                ? run(() => _saveImage(path, file.safeName))
+                : null,
+            onOpen: path != null && !missing
+                ? run(() => _openFile(path))
+                : null,
+          ),
+        );
+      },
     );
   }
 }

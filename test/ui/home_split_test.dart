@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -95,18 +93,9 @@ void main() {
     await tester.tap(find.text('妈妈'));
     await tester.pumpAndSettle();
 
-    // 删除按钮鼠标移上去才出现。
-    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-    await mouse.addPointer(location: Offset.zero);
-    addTearDown(mouse.removePointer);
-    await mouse.moveTo(tester.getCenter(find.text('妈妈')));
+    await tester.tap(find.text('妈妈'), buttons: kSecondaryButton);
     await tester.pumpAndSettle();
-    await tester.tap(
-      find.descendant(
-        of: find.widgetWithText(ContactItem, '妈妈'),
-        matching: find.byTooltip('删除联系人'),
-      ),
-    );
+    await tester.tap(find.text('删除联系人…'));
     await tester.pumpAndSettle();
     expect(find.text('删除 妈妈？'), findsOneWidget);
     await tester.tap(find.text('删除'));
@@ -163,7 +152,7 @@ void main() {
     expect(find.text('添加联系人'), findsOneWidget);
   });
 
-  testWidgets('头像颜色只分在线和离线，和名字无关', (tester) async {
+  testWidgets('头像颜色都一样，在线的多一个圆点', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.dark,
@@ -180,19 +169,11 @@ void main() {
 
     Color? letter(String text) =>
         tester.widget<Text>(find.text(text)).style?.color;
-    expect(letter('妈'), AppTheme.accent);
-    expect(letter('老'), AppTheme.accent);
-    expect(letter('小'), AppTheme.text3);
-    expect(letter('阿'), AppTheme.text3);
-    expect(ContactMark.foregroundFor(online: true), AppTheme.accent);
-    expect(ContactMark.backgroundFor(online: false), AppTheme.raised);
-  });
-
-  test('主题是深色，主色是荧光绿，警告色是红', () {
-    final theme = AppTheme.dark;
-    expect(theme.brightness, Brightness.dark);
-    expect(theme.colorScheme.primary, const Color(0xFF00F5A0));
-    expect(theme.colorScheme.error, const Color(0xFFFF3B3B));
-    expect(theme.scaffoldBackgroundColor, const Color(0xFF05080A));
+    expect(
+      {letter('妈'), letter('老'), letter('小'), letter('阿')},
+      {AppColors.dark.text2},
+    );
+    // 在线只看右下角的圆点
+    expect(find.byKey(const ValueKey('online-dot')), findsNWidgets(2));
   });
 }

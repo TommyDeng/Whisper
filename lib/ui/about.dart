@@ -6,11 +6,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../desktop/autostart.dart';
 import '../update/app_update.dart';
 import 'app_theme.dart';
+import 'busy_action.dart';
+import 'chat_text.dart' show openExternalLink;
+import 'confirm_dialog.dart';
 
 /// 发布页，给用户下载客户端。
 const kClientDownloadUrl = 'https://github.com/TommyDeng/Whisper/releases';
@@ -26,111 +28,234 @@ String formatAppVersion(String version, String build) {
 }
 
 /// 弹出关于对话框。[autostart] 为 null 时不显示开机启动开关；
-/// [updater] 为 null 时不检查新版本。更新装好后调用 [onQuitForUpdate] 退出应用。
+/// [updater] 为 null 时不检查新版本；[openLogFolder] 为 null 时不显示打开日志文件夹。
+/// 更新装好后调用 [onQuitForUpdate] 退出应用。
 Future<void> showAboutWhisperDialog(
   BuildContext context, {
   Autostart? autostart,
   AppUpdater? updater,
   Future<void> Function()? onQuitForUpdate,
-}) async {
-  var versionText = '正在读取版本…';
-  String? currentVersion;
-  try {
-    final info = await PackageInfo.fromPlatform();
-    versionText = formatAppVersion(info.version, info.buildNumber);
-    currentVersion = info.version;
-  } catch (_) {
-    versionText = '无法读取版本';
-  }
-  if (!context.mounted) return;
-  await showTermDialog<void>(
+  Future<void> Function()? openLogFolder,
+}) {
+  return showTermDialog<void>(
     context: context,
-    builder: (context) => TermDialog(
+    builder: (context) => _AboutDialog(
+      autostart: autostart,
+      updater: updater,
+      onQuitForUpdate: onQuitForUpdate ?? () async {},
+      openLogFolder: openLogFolder,
+    ),
+  );
+}
+
+class _AboutDialog extends StatefulWidget {
+  const _AboutDialog({
+    required this.autostart,
+    required this.updater,
+    required this.onQuitForUpdate,
+    required this.openLogFolder,
+  });
+
+  final Autostart? autostart;
+  final AppUpdater? updater;
+  final Future<void> Function() onQuitForUpdate;
+  final Future<void> Function()? openLogFolder;
+
+  @override
+  State<_AboutDialog> createState() => _AboutDialogState();
+}
+
+class _AboutDialogState extends State<_AboutDialog> {
+  String _versionText = '正在读取…';
+  String? _version;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadVersion());
+  }
+
+  /// 对话框先开，版本号读到了再填上。
+  Future<void> _loadVersion() async {
+    String text;
+    String? version;
+    try {
+      final info = await PackageInfo.fromPlatform();
+      text = formatAppVersion(info.version, info.buildNumber);
+      version = info.version;
+    } catch (_) {
+      text = '无法读取';
+    }
+    if (!mounted) return;
+    setState(() {
+      _versionText = text;
+      _version = version;
+    });
+  }
+
+  Future<void> _copyLink() async {
+    try {
+      await Clipboard.setData(const ClipboardData(text: kClientDownloadUrl));
+    } catch (_) {
+      if (mounted) showToast(context, '没能复制，请再试一次。', error: true);
+      return;
+    }
+    if (mounted) showToast(context, '已复制下载地址');
+  }
+
+  Future<void> _openLogs() async {
+    try {
+      await widget.openLogFolder!();
+    } catch (_) {
+      if (mounted) showToast(context, '无法打开日志文件夹。', error: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final updater = widget.updater;
+    final version = _version;
+    final autostart = widget.autostart;
+    return TermDialog(
       title: '关于耳语',
-      tag: 'ABOUT_',
       width: 400,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text.rich(
-            TextSpan(
-              text: '版本 ',
-              children: [
-                TextSpan(
-                  text: versionText,
-                  style: AppTheme.mono(color: AppTheme.accent, size: 14),
-                ),
-              ],
+          Text(
+            '版本 $_versionText',
+            style: TextStyle(
+              color: context.colors.text,
+              fontSize: 14,
+              fontFeatures: AppTheme.tabularFigures,
             ),
-            style: const TextStyle(color: AppTheme.text, fontSize: 14),
           ),
-          if (updater != null && currentVersion != null)
-            UpdateSection(
-              updater: updater,
-              currentVersion: currentVersion,
-              onQuit: onQuitForUpdate ?? () async {},
-            ),
-          if (autostart != null) ...[
-            const SizedBox(height: 14),
+          if (updater != null)
+            // 版本号没读到之前先占住位置，对话框不跳
+            version == null
+                ? const SizedBox(height: 23)
+                : UpdateSection(
+                    updater: updater,
+                    currentVersion: version,
+                    onQuit: widget.onQuitForUpdate,
+                  ),
+          if (autostart != null || widget.openLogFolder != null) ...[
+            const SizedBox(height: 16),
             const Divider(),
+          ],
+          if (autostart != null) ...[
+            const SizedBox(height: 8),
             AutostartSwitch(autostart: autostart),
           ],
-          const SizedBox(height: 14),
-          const Divider(),
-          const SizedBox(height: 14),
-          const Text(
-            '客户端下载',
-            style: TextStyle(color: AppTheme.text2, fontSize: 12),
-          ),
-          const SizedBox(height: 6),
-          Container(
-            padding: const EdgeInsets.only(left: 12, right: 2),
-            decoration: BoxDecoration(
-              color: AppTheme.field,
-              borderRadius: AppTheme.corners,
-              border: Border.all(color: AppTheme.border),
-            ),
-            child: Row(
+          if (widget.openLogFolder != null) ...[
+            const SizedBox(height: 8),
+            Row(
               children: [
                 Expanded(
-                  child: InkWell(
-                    onTap: () => unawaitedLaunch(Uri.parse(kClientDownloadUrl)),
-                    child: Text(
-                      kClientDownloadUrl,
-                      style: AppTheme.mono(color: AppTheme.text, size: 12.5),
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '错误日志',
+                        style: TextStyle(
+                          color: context.colors.text,
+                          fontSize: 14,
+                        ),
+                      ),
+                      Text(
+                        '只在本机，不含聊天内容',
+                        style: TextStyle(
+                          color: context.colors.text2,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                TermIconButton(
-                  tooltip: '复制链接',
-                  icon: Icons.copy,
-                  iconSize: 16,
-                  color: AppTheme.accent,
-                  onPressed: () async {
-                    await Clipboard.setData(
-                      const ClipboardData(text: kClientDownloadUrl),
-                    );
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(
-                        context,
-                      ).showSnackBar(const SnackBar(content: Text('已复制下载地址')));
-                    }
-                  },
+                const SizedBox(width: 12),
+                BusyAction(
+                  onRun: _openLogs,
+                  system: true,
+                  builder: (context, onPressed, busy) => TextButton(
+                    onPressed: onPressed,
+                    child: BusyLabel('打开日志文件夹', busy: busy),
+                  ),
                 ),
               ],
             ),
+          ],
+          const SizedBox(height: 16),
+          const Divider(),
+          const SizedBox(height: 16),
+          Text(
+            '客户端下载',
+            style: TextStyle(color: context.colors.text2, fontSize: 12),
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Expanded(child: _DownloadLink(onOpenFailed: _onOpenFailed)),
+              BusyIconButton(
+                tooltip: '复制链接',
+                icon: Icons.copy,
+                iconSize: 16,
+                system: true,
+                onRun: _copyLink,
+              ),
+            ],
           ),
         ],
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: () => closeTermDialog(context),
           child: const Text('关闭'),
         ),
       ],
-    ),
-  );
+    );
+  }
+
+  void _onOpenFailed() {
+    if (mounted) showToast(context, '无法打开这个链接', error: true);
+  }
+}
+
+/// 下载地址：点了用系统浏览器打开。
+class _DownloadLink extends StatelessWidget {
+  const _DownloadLink({required this.onOpenFailed});
+
+  final VoidCallback onOpenFailed;
+
+  @override
+  Widget build(BuildContext context) {
+    return BusyAction(
+      system: true,
+      onRun: () async {
+        if (!await openExternalLink(kClientDownloadUrl)) onOpenFailed();
+      },
+      builder: (context, onPressed, busy) => Pressable(
+        onPressed: onPressed,
+        builder: (context, states) => Container(
+          constraints: const BoxConstraints(minHeight: 28),
+          alignment: Alignment.centerLeft,
+          child: Text(
+            kClientDownloadUrl,
+            style: TextStyle(
+              color: context.colors.link,
+              fontSize: 13,
+              decoration:
+                  states.contains(WidgetState.hovered) ||
+                      states.contains(WidgetState.focused)
+                  ? TextDecoration.underline
+                  : null,
+              decorationColor: context.colors.link,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// 版本号下面的更新区：打开时查一次最新版本，有新版本就给出「更新客户端」。
@@ -160,6 +285,15 @@ class _UpdateSectionState extends State<UpdateSection> {
   String? _status;
   String? _error;
 
+  /// 从点「更新客户端」到装完；期间再点无效。
+  final _busy = BusyController();
+
+  @override
+  void dispose() {
+    _busy.dispose();
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -187,33 +321,20 @@ class _UpdateSectionState extends State<UpdateSection> {
     final latest = _latest;
     if (latest == null) return;
     if (_manual) {
-      unawaitedLaunch(Uri.parse('$kReleasesUrl/tag/v$latest'));
+      if (!await openExternalLink('$kReleasesUrl/tag/v$latest') && mounted) {
+        showToast(context, '无法打开这个链接', error: true);
+      }
       return;
     }
-    final confirmed = await showTermDialog<bool>(
-      context: context,
-      builder: (context) => TermDialog(
-        title: '更新到 $latest？',
-        tag: 'CONFIRM_',
-        width: 400,
-        content: Text(
-          widget.updater.kind == InstallKind.linuxDeb
-              ? '会下载并安装新版本，安装时系统会问一次管理员密码。装好后耳语会自动重启，正在进行的通话会断开。'
-              : '会下载并安装新版本。装好后耳语会自动重启，正在进行的通话会断开。',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('更新'),
-          ),
-        ],
-      ),
+    final confirmed = await showTermConfirm(
+      context,
+      title: '更新到 $latest？',
+      body: widget.updater.kind == InstallKind.linuxDeb
+          ? '会下载并安装新版本，安装时系统会问一次管理员密码。装好后耳语会自动重启，正在进行的通话会断开。'
+          : '会下载并安装新版本。装好后耳语会自动重启，正在进行的通话会断开。',
+      confirmLabel: '更新',
     );
-    if (confirmed != true || !mounted) return;
+    if (!confirmed || !mounted) return;
     setState(() {
       _phase = _UpdatePhase.working;
       _status = '正在下载…';
@@ -258,15 +379,15 @@ class _UpdateSectionState extends State<UpdateSection> {
 
   @override
   Widget build(BuildContext context) {
-    const hint = TextStyle(color: AppTheme.text2, fontSize: 12);
+    final hint = TextStyle(color: context.colors.text2, fontSize: 12);
     final Widget child;
     switch (_phase) {
       case _UpdatePhase.checking:
-        child = const Text('正在检查更新…', style: hint);
+        child = Text('正在检查更新…', style: hint);
       case _UpdatePhase.unknown:
-        child = const Text('没能检查更新', style: hint);
+        child = Text('没能检查更新', style: hint);
       case _UpdatePhase.upToDate:
-        child = const Text('已是最新版本', style: hint);
+        child = Text('已是最新版本', style: hint);
       case _UpdatePhase.working:
       case _UpdatePhase.done:
         child = Text(_status ?? '', style: hint);
@@ -279,20 +400,20 @@ class _UpdateSectionState extends State<UpdateSection> {
                 Expanded(
                   child: Text(
                     '有新版本 $_latest',
-                    style: const TextStyle(color: AppTheme.amber, fontSize: 13),
+                    style: TextStyle(color: context.colors.amber, fontSize: 13),
                   ),
                 ),
                 FilledButton(
-                  onPressed: () => unawaited(_update()),
+                  onPressed: () => unawaited(_busy.run(_update)),
                   child: Text(_manual ? '前往下载' : '更新客户端'),
                 ),
               ],
             ),
-            if (_manual) const Text('这份客户端不是用安装包装的，需要手动下载新版本。', style: hint),
+            if (_manual) Text('这份客户端不是用安装包装的，需要手动下载新版本。', style: hint),
             if (_error != null)
               Text(
                 _error!,
-                style: const TextStyle(color: AppTheme.alert, fontSize: 12),
+                style: TextStyle(color: context.colors.alertText, fontSize: 12),
               ),
           ],
         );
@@ -312,9 +433,9 @@ class AutostartSwitch extends StatefulWidget {
 }
 
 class _AutostartSwitchState extends State<AutostartSwitch> {
-  /// 还没读到系统状态时为 null，开关先不可点。
+  /// 开关现在的样子；还没读到系统状态时为 null，先不可点。
   bool? _enabled;
-  bool _busy = false;
+  final _busy = BusyController();
   String? _error;
 
   @override
@@ -323,82 +444,91 @@ class _AutostartSwitchState extends State<AutostartSwitch> {
     unawaited(_load());
   }
 
+  @override
+  void dispose() {
+    _busy.dispose();
+    super.dispose();
+  }
+
   Future<void> _load() async {
-    bool enabled;
-    try {
-      enabled = await widget.autostart.isEnabled();
-    } catch (_) {
-      enabled = false;
-    }
+    final enabled = await _read() ?? false;
     if (mounted) setState(() => _enabled = enabled);
   }
 
-  Future<void> _set(bool value) async {
+  /// 系统里实际的状态；读不到时为 null。
+  Future<bool?> _read() async {
+    try {
+      return await widget.autostart.isEnabled();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _toggle(bool value) {
+    if (_busy.running) return;
+    // 先拨过去，系统没设成再拨回来
     setState(() {
-      _busy = true;
+      _enabled = value;
       _error = null;
     });
-    String? error;
+    unawaited(_busy.run(() => _apply(value)));
+  }
+
+  Future<void> _apply(bool value) async {
+    var done = true;
     try {
       await widget.autostart.setEnabled(value);
     } catch (_) {
-      error = '设置没有成功';
+      done = false;
     }
-    bool enabled;
-    try {
-      enabled = await widget.autostart.isEnabled();
-    } catch (_) {
-      enabled = _enabled ?? false;
-    }
+    final actual = await _read() ?? (done ? value : !value);
     if (!mounted) return;
     setState(() {
-      _busy = false;
-      _enabled = enabled;
-      _error = error;
+      _enabled = actual;
+      _error = actual == value ? null : '设置没有成功';
     });
   }
 
   @override
   Widget build(BuildContext context) {
     final enabled = _enabled;
-    return Padding(
-      padding: const EdgeInsets.only(top: 12),
+    return MergeSemantics(
       child: Row(
         children: [
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
+                Text(
                   '开机自动启动',
-                  style: TextStyle(color: AppTheme.text, fontSize: 14),
+                  style: TextStyle(color: context.colors.text, fontSize: 14),
                 ),
                 if (_error != null)
                   Text(
                     _error!,
-                    style: const TextStyle(color: AppTheme.alert, fontSize: 12),
+                    style: TextStyle(
+                      color: context.colors.alertText,
+                      fontSize: 12,
+                    ),
                   ),
               ],
             ),
           ),
+          ListenableBuilder(
+            listenable: _busy,
+            builder: (context, _) => _busy.showing
+                ? Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: BusySpinner(size: 14, color: context.colors.text2),
+                  )
+                : const SizedBox.shrink(),
+          ),
           TermSwitch(
             value: enabled ?? false,
-            onChanged: enabled == null || _busy
-                ? null
-                : (value) => unawaited(_set(value)),
+            onChanged: enabled == null ? null : _toggle,
           ),
         ],
       ),
     );
   }
-}
-
-/// 打开失败时静默忽略，避免关于框被异常打断。
-void unawaitedLaunch(Uri uri) {
-  unawaited(
-    launchUrl(
-      uri,
-      mode: LaunchMode.externalApplication,
-    ).then((_) {}, onError: (_) {}),
-  );
 }

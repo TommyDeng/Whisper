@@ -1,8 +1,7 @@
-/// 耳语 Whisper - 霓虹终端主题
+/// 耳语 Whisper - 主题
 ///
-/// 近黑底、荧光绿主色、直角细描边加辉光。全应用只有这一套，不分浅色深色。
-/// 颜色各管一件事：绿＝正常和可点，黄＝需要留意，红＝警告和危险。
-/// 设计说明见 docs/ui-cyber-terminal.md。
+/// 深色（石墨蓝）和浅色两套颜色，跟着系统切换；圆角柔和，主色蓝只用在重点处。
+/// 设计说明见 docs/ux-round-2026-12.md 第 6 节。
 library;
 
 import 'package:flutter/material.dart';
@@ -11,87 +10,328 @@ import 'motion.dart';
 
 export 'motion.dart';
 
-/// 应用主题：所有颜色都在这里，别的文件不写颜色字面值。
-class AppTheme {
+/// 一套颜色。深色叫石墨蓝，另一套是浅色，跟着系统切换；界面里用 `context.colors` 取。
+///
+/// 颜色各管一件事：蓝＝最该点的，绿＝在线，黄＝需要留意，红＝警告和危险。
+/// 不要把取到的颜色存进字段或静态变量，系统切换深浅后它就是旧的了。
+@immutable
+class AppColors extends ThemeExtension<AppColors> {
+  const AppColors._({
+    required this.brightness,
+    required this.bg,
+    required this.panel,
+    required this.field,
+    required this.raised,
+    required this.popup,
+    required this.avatar,
+    required this.hover,
+    required this.border,
+    required this.divider,
+    required this.focusLine,
+    required this.accent,
+    required this.onAccent,
+    required this.accentSoft,
+    required this.link,
+    required this.selection,
+    required this.online,
+    required this.sentBg,
+    required this.sentText,
+    required this.sentText2,
+    required this.sentTile,
+    required this.sentLine,
+    required this.sentSelection,
+    required this.alert,
+    required this.onAlert,
+    required this.alertSoft,
+    required this.alertText,
+    required this.amber,
+    required this.text,
+    required this.textBright,
+    required this.text2,
+    required this.text3,
+    required this.hoverTint,
+    required this.pressTint,
+    required this.scrim,
+    required this.overlay,
+    required this.shadow,
+  });
+
+  final Brightness brightness;
+
   /// 聊天区和空状态的背景。
-  static const Color bg = Color(0xFF05080A);
+  final Color bg;
 
-  /// 边栏、标题栏、通话条、对话框、菜单。
-  static const Color panel = Color(0xFF080C0E);
+  /// 边栏、标题栏、通话条、对话框。
+  final Color panel;
 
-  /// 输入框、文件卡、等待条。
-  static const Color field = Color(0xFF0A1114);
+  /// 输入框、邀请码、安全码的底；收到的文件卡里的图标块。
+  final Color field;
 
-  /// 收到的气泡、悬停提示。
-  static const Color raised = Color(0xFF0C1417);
+  /// 收到的气泡、文件卡、传输条、附件卡；不能点的实心按钮。
+  final Color raised;
 
-  /// 输入框、卡片、对话框、普通按钮的 1px 边。
-  static const Color border = Color(0xFF1D3A33);
+  /// 浮层：菜单、短提示、悬停说明，都描边。
+  final Color popup;
 
-  /// 栏与栏之间、标题栏下方的线，进度条的底。
-  static const Color divider = Color(0xFF16302A);
+  /// 头像底。
+  final Color avatar;
 
-  /// 主色：主按钮、选中、自己发的气泡描边、在线、已验证。
-  static const Color accent = Color(0xFF00F5A0);
+  /// 鼠标悬停在联系人行上时的底色。
+  final Color hover;
 
-  /// 主色的暗底：选中行、在线头像、邀请码块。
-  static const Color accentSoft = Color(0xFF0B2A22);
+  /// 1px 描边，只用在输入框、对话框、菜单、次要按钮；关着的开关。
+  final Color border;
 
-  /// 主色底上的字和图标。
-  static const Color onAccent = Color(0xFF04110D);
+  /// 栏与栏之间、标题栏下方的线。
+  final Color divider;
 
-  /// 自己发的气泡。
-  static const Color sentBg = Color(0xFF06241C);
-  static const Color sentText = Color(0xFFB8FFE3);
+  /// 聊天输入框聚焦时的描边。它几乎一直有焦点，不用主色。
+  final Color focusLine;
 
-  /// 警告和危险：未读数、来电、挂断、失败、不可恢复的操作。
-  static const Color alert = Color(0xFFFF3B3B);
-  static const Color alertSoft = Color(0xFF2A0C0C);
-  static const Color alertBorder = Color(0xFF4A1616);
-  static const Color onAlert = Color(0xFF140303);
+  /// 主色，只用在底上：主按钮、发送、打开的开关。
+  final Color accent;
+
+  /// 主色底上的字和图标，开关的圆钮。
+  final Color onAccent;
+
+  /// 主色的淡底：选中行、配对请求横幅。
+  final Color accentSoft;
+
+  /// 主色用在字和细线上的版本：链接、进度条、键盘焦点框、光标、普通输入框聚焦的描边。
+  final Color link;
+
+  /// 选中文字的底。
+  final Color selection;
+
+  /// 在线圆点。
+  final Color online;
+
+  /// 自己发的气泡。里面只用 [sentText] 和 [sentText2]，不用红字、黄字和普通文字色。
+  final Color sentBg;
+
+  /// 自己气泡里的正文、链接、图标、按钮字。
+  final Color sentText;
+
+  /// 自己气泡里的小字。
+  final Color sentText2;
+
+  /// 自己气泡里文件卡的图标块。
+  final Color sentTile;
+
+  /// 自己气泡里按钮的描边。
+  final Color sentLine;
+
+  /// 自己气泡里选中文字的底。
+  final Color sentSelection;
+
+  /// 警告和危险的底：未读数、挂断、不可恢复操作的确认键。
+  final Color alert;
+
+  /// 红底上的字。
+  final Color onAlert;
+
+  /// 失败的传输条、出错提示的底。
+  final Color alertSoft;
+
+  /// 红字和红图标。
+  final Color alertText;
 
   /// 需要留意但不是错误：未验证、重连中、有新版本。
-  static const Color amber = Color(0xFFFFD23F);
+  final Color amber;
 
   /// 正文。
-  static const Color text = Color(0xFFD9F7EC);
+  final Color text;
 
-  /// 选中行里的名字，比正文再亮一点。
-  static const Color textBright = Color(0xFFEFFFF8);
+  /// 选中行里的名字，比正文再清楚一点。
+  final Color textBright;
 
   /// 副标题、说明、普通图标。
-  static const Color text2 = Color(0xFF6FA595);
+  final Color text2;
 
-  /// 占位字、指纹、离线头像、装饰标签。对比度低，只用在不读也不影响使用的地方。
-  static const Color text3 = Color(0xFF3F6B60);
+  /// 占位字、发送状态、不能点的字。不用在自己发的气泡上。
+  final Color text3;
 
-  /// 鼠标悬停在可点的行上时的底色。
-  static const Color hover = Color(0xFF0C1A17);
+  /// 铺在任何底色上的悬停。
+  final Color hoverTint;
 
-  /// 对话框后面的遮罩、大图查看的背景。
-  static const Color scrim = Color(0xCC05080A);
+  /// 铺在任何底色上的按下。
+  final Color pressTint;
 
-  static const Color securityVerified = accent;
-  static const Color securityUnverified = amber;
+  /// 对话框后面的遮罩。
+  final Color scrim;
 
-  /// 主色辉光：主按钮、自己发的气泡、聚焦的输入框、进度条。
-  static const List<BoxShadow> glow = [
-    BoxShadow(color: Color(0x4700F5A0), blurRadius: 12),
-  ];
+  /// 拖放提示的底、图片上“进行中”的底、看大图的工具栏。
+  final Color overlay;
 
-  /// 警告红辉光：红底按钮。
-  static const List<BoxShadow> alertGlow = [
-    BoxShadow(color: Color(0x52FF3B3B), blurRadius: 12),
-  ];
+  /// 对话框和菜单的投影颜色。
+  final Color shadow;
+
+  /// 石墨蓝。
+  static const AppColors dark = AppColors._(
+    brightness: Brightness.dark,
+    bg: Color(0xFF17181B),
+    panel: Color(0xFF1F2024),
+    field: Color(0xFF18191D),
+    raised: Color(0xFF2D2F36),
+    popup: Color(0xFF33363E),
+    avatar: Color(0xFF3A3D46),
+    hover: Color(0xFF26282D),
+    border: Color(0xFF45474F),
+    divider: Color(0xFF2E3036),
+    focusLine: Color(0xFF6C707B),
+    accent: Color(0xFF2D6FE0),
+    onAccent: Color(0xFFFFFFFF),
+    accentSoft: Color(0xFF2A3B58),
+    link: Color(0xFF82B2FF),
+    selection: Color(0x5582B2FF),
+    online: Color(0xFF34C76F),
+    sentBg: Color(0xFF28559F),
+    sentText: Color(0xFFFFFFFF),
+    sentText2: Color(0xFFCFDEF8),
+    sentTile: Color(0x2E000000),
+    sentLine: Color(0x4DFFFFFF),
+    sentSelection: Color(0x59000000),
+    alert: Color(0xFFD5383F),
+    onAlert: Color(0xFFFFFFFF),
+    alertSoft: Color(0xFF3D2528),
+    alertText: Color(0xFFFF8781),
+    amber: Color(0xFFF2C14E),
+    text: Color(0xFFECEDF0),
+    textBright: Color(0xFFFFFFFF),
+    text2: Color(0xFFB0B3BC),
+    text3: Color(0xFF989BA5),
+    hoverTint: Color(0x12FFFFFF),
+    pressTint: Color(0x1FFFFFFF),
+    scrim: Color(0xB30B0C0F),
+    overlay: Color(0xCC0E0F12),
+    shadow: Color(0x80000000),
+  );
+
+  /// 浅色。
+  static const AppColors light = AppColors._(
+    brightness: Brightness.light,
+    bg: Color(0xFFFFFFFF),
+    panel: Color(0xFFF4F5F7),
+    field: Color(0xFFFFFFFF),
+    raised: Color(0xFFECEDF1),
+    popup: Color(0xFFFFFFFF),
+    avatar: Color(0xFFD9DCE4),
+    hover: Color(0xFFE9EAEF),
+    border: Color(0xFFCDD0D8),
+    divider: Color(0xFFE1E3E8),
+    focusLine: Color(0xFF868C99),
+    accent: Color(0xFF1F68DB),
+    onAccent: Color(0xFFFFFFFF),
+    accentSoft: Color(0xFFD9E6FC),
+    link: Color(0xFF1A5BC4),
+    selection: Color(0x551A5BC4),
+    online: Color(0xFF178A44),
+    sentBg: Color(0xFF1D60CC),
+    sentText: Color(0xFFFFFFFF),
+    sentText2: Color(0xFFE2ECFD),
+    sentTile: Color(0x26000000),
+    sentLine: Color(0x66FFFFFF),
+    sentSelection: Color(0x59000000),
+    alert: Color(0xFFCF2F38),
+    onAlert: Color(0xFFFFFFFF),
+    alertSoft: Color(0xFFFBE6E6),
+    alertText: Color(0xFFB9222B),
+    amber: Color(0xFF7F5400),
+    text: Color(0xFF1C1D21),
+    textBright: Color(0xFF0D0E11),
+    text2: Color(0xFF565A65),
+    text3: Color(0xFF646873),
+    hoverTint: Color(0x0D000000),
+    pressTint: Color(0x1A000000),
+    scrim: Color(0x59101318),
+    overlay: Color(0xD9F4F5F7),
+    shadow: Color(0x33000000),
+  );
+
+  /// 二维码不跟着切换：始终白底深码，扫得出来。
+  static const Color qrBackground = Color(0xFFFFFFFF);
+  static const Color qrForeground = Color(0xFF111318);
 
   /// 对话框和菜单的投影。
-  static const List<BoxShadow> popupShadow = [
-    BoxShadow(color: Color(0x99000000), blurRadius: 60, offset: Offset(0, 24)),
+  List<BoxShadow> get popupShadow => [
+    BoxShadow(color: shadow, blurRadius: 32, offset: const Offset(0, 12)),
   ];
 
-  /// 全部圆角都是它；验证徽章除外，保持圆形。
-  static const double radius = 2;
+  /// 浮层的外观：菜单、悬停说明、短提示。
+  BoxDecoration popupDecoration({Color? fill, bool shadow = true}) =>
+      BoxDecoration(
+        color: fill ?? popup,
+        borderRadius: AppTheme.corners,
+        border: Border.all(color: border),
+        boxShadow: shadow ? popupShadow : null,
+      );
+
+  /// 主按钮：一个界面里最该点的那个。
+  ButtonStyle get primaryButton =>
+      AppTheme._button(this, background: accent, foreground: onAccent);
+
+  /// 次要按钮：描边，没有底。
+  ButtonStyle get secondaryButton => AppTheme._button(this, foreground: text);
+
+  /// 自己发的气泡里的次要按钮。
+  ButtonStyle get sentButton => AppTheme._button(
+    this,
+    foreground: sentText,
+    disabled: sentText2,
+    line: sentLine,
+  );
+
+  /// 危险确认：挂断、不可恢复操作的确认键。
+  ButtonStyle get dangerFilledButton =>
+      AppTheme._button(this, background: alert, foreground: onAlert);
+
+  /// 只有写死的两套，没有要改的。
+  @override
+  AppColors copyWith() => this;
+
+  /// 切换不做渐变，直接换。
+  @override
+  AppColors lerp(AppColors? other, double t) =>
+      other == null || t < 0.5 ? this : other;
+}
+
+extension AppColorsContext on BuildContext {
+  /// 当前这套颜色；系统切换深浅时，用到它的地方会重画。
+  AppColors get colors {
+    final theme = Theme.of(this);
+    return theme.extension<AppColors>() ??
+        (theme.brightness == Brightness.dark
+            ? AppColors.dark
+            : AppColors.light);
+  }
+}
+
+/// 应用主题：形状、字体和按钮的画法。颜色都在 [AppColors] 里，别的文件不写颜色字面值。
+class AppTheme {
+  /// 圆角：按钮、菜单、提示、普通输入框。
+  static const double radius = 10;
   static const BorderRadius corners = BorderRadius.all(Radius.circular(radius));
+
+  /// 图片、卡片、对话框。
+  static const BorderRadius cardCorners = BorderRadius.all(Radius.circular(14));
+
+  /// 卡片里隔 8 再放一块时用：14 − 8。
+  static const BorderRadius innerCorners = BorderRadius.all(Radius.circular(6));
+
+  /// 聊天输入框。
+  static const BorderRadius composerCorners = BorderRadius.all(
+    Radius.circular(20),
+  );
+
+  /// 圆形和胶囊形：头像、未读数、开关、发送按钮。
+  static const BorderRadius pill = BorderRadius.all(Radius.circular(999));
+
+  /// 气泡：靠自己一侧的下角小一点。
+  static BorderRadius bubbleCorners({required bool isSent}) =>
+      const BorderRadius.all(Radius.circular(16)).copyWith(
+        bottomLeft: isSent ? null : const Radius.circular(5),
+        bottomRight: isSent ? const Radius.circular(5) : null,
+      );
 
   static const String fontFamily = 'Inter';
   static const String monoFamily = 'JetBrains Mono';
@@ -105,14 +345,14 @@ class AppTheme {
     'PingFang SC',
   ];
 
-  /// 等宽数字：通话时长、字节数跳动时不左右晃。
+  /// 等宽数字：时长、大小、百分比跳动时不左右晃。
   static const List<FontFeature> tabularFigures = [
     FontFeature.tabularFigures(),
   ];
 
-  /// 等宽字：指纹、邀请码、安全码、时长、文件大小、装饰标签。
+  /// 等宽字，只给邀请码、安全码、指纹用。
   static TextStyle mono({
-    Color color = text2,
+    required Color color,
     double size = 12,
     FontWeight weight = FontWeight.w400,
     double? letterSpacing,
@@ -126,17 +366,8 @@ class AppTheme {
       fontWeight: weight,
       letterSpacing: letterSpacing,
       height: height,
-      fontFeatures: tabularFigures,
     );
   }
-
-  /// 装饰标签，例如 `WHISPER_`、`// 添加对方`。
-  static TextStyle tag({Color color = accent}) =>
-      mono(color: color, size: 10, weight: FontWeight.w500, letterSpacing: 1);
-
-  static const RoundedRectangleBorder _shape = RoundedRectangleBorder(
-    borderRadius: corners,
-  );
 
   static const TextStyle _buttonText = TextStyle(
     fontSize: 13.5,
@@ -145,29 +376,28 @@ class AppTheme {
     fontFamilyFallback: fontFallback,
   );
 
-  static ButtonStyle _button({
-    required Color background,
+  static ButtonStyle _button(
+    AppColors colors, {
+    Color? background,
     required Color foreground,
-    required Color side,
+    Color? disabled,
+    Color? line,
   }) {
     // 底色和描边由 [ButtonSkin] 画（按下时连同外框一起缩小），Material 本身透明。
     return ButtonStyle(
       backgroundColor: WidgetStateProperty.all(Colors.transparent),
-      foregroundColor: WidgetStateProperty.resolveWith((states) {
-        if (states.contains(WidgetState.disabled)) return text3;
-        // 普通按钮悬停时字变亮，和图标按钮一致。
-        if (foreground == text2 &&
-            (states.contains(WidgetState.hovered) ||
-                states.contains(WidgetState.pressed))) {
-          return text;
-        }
-        return foreground;
-      }),
+      foregroundColor: WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.disabled)
+            ? disabled ?? colors.text3
+            : foreground,
+      ),
       side: WidgetStateProperty.all(BorderSide.none),
       overlayColor: WidgetStateProperty.all(Colors.transparent),
       elevation: WidgetStateProperty.all(0),
       shadowColor: WidgetStateProperty.all(Colors.transparent),
-      shape: WidgetStateProperty.all(_shape),
+      shape: WidgetStateProperty.all(
+        const RoundedRectangleBorder(borderRadius: corners),
+      ),
       minimumSize: WidgetStateProperty.all(const Size(0, 36)),
       padding: WidgetStateProperty.all(
         const EdgeInsets.symmetric(horizontal: 16),
@@ -185,213 +415,149 @@ class AppTheme {
       backgroundBuilder: (context, states, child) => ButtonSkin(
         states: states,
         fill: background,
-        side: side,
+        line: line,
         child: child,
       ),
     );
   }
 
-  /// 主按钮：一个界面里最该点的那个。
-  static final ButtonStyle primaryButton = _button(
-    background: accent,
-    foreground: onAccent,
-    side: accent,
-  );
-
-  /// 次按钮：主色边，没有底。
-  static final ButtonStyle secondaryButton = _button(
-    background: Colors.transparent,
-    foreground: accent,
-    side: accent,
-  );
-
-  /// 普通按钮：取消、关闭。
-  static final ButtonStyle plainButton = _button(
-    background: Colors.transparent,
-    foreground: text2,
-    side: border,
-  );
-
-  /// 危险按钮：拒绝、拒接。
-  static final ButtonStyle dangerButton = _button(
-    background: Colors.transparent,
-    foreground: alert,
-    side: alert,
-  );
-
-  /// 危险确认：挂断、不可恢复操作的确认键。
-  static final ButtonStyle dangerFilledButton = _button(
-    background: alert,
-    foreground: onAlert,
-    side: alert,
-  );
-
   static OutlineInputBorder _inputBorder(Color color) => OutlineInputBorder(
     borderRadius: corners,
-    borderSide: BorderSide(color: color, width: 1),
+    borderSide: BorderSide(color: color),
   );
 
-  static ThemeData get dark {
-    const base = TextStyle(
-      color: text,
+  static final ThemeData dark = _theme(AppColors.dark);
+  static final ThemeData light = _theme(AppColors.light);
+
+  static ThemeData _theme(AppColors colors) {
+    final scheme = colors.brightness == Brightness.dark
+        ? ColorScheme.dark
+        : ColorScheme.light;
+    final base = TextStyle(
+      color: colors.text,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFallback,
     );
     return ThemeData(
       useMaterial3: false,
-      brightness: Brightness.dark,
-      scaffoldBackgroundColor: bg,
-      canvasColor: panel,
-      colorScheme: const ColorScheme.dark(
-        primary: accent,
-        onPrimary: onAccent,
-        secondary: accent,
-        onSecondary: onAccent,
-        surface: panel,
-        onSurface: text,
-        error: alert,
-        onError: onAlert,
+      brightness: colors.brightness,
+      extensions: [colors],
+      scaffoldBackgroundColor: colors.bg,
+      canvasColor: colors.panel,
+      colorScheme: scheme(
+        primary: colors.accent,
+        onPrimary: colors.onAccent,
+        secondary: colors.accent,
+        onSecondary: colors.onAccent,
+        surface: colors.panel,
+        onSurface: colors.text,
+        error: colors.alertText,
+        onError: colors.onAlert,
       ),
-      appBarTheme: AppBarTheme(
-        backgroundColor: panel,
-        foregroundColor: text,
-        elevation: 0,
-        centerTitle: false,
-        iconTheme: const IconThemeData(color: text2, size: 20),
-        scrolledUnderElevation: 0,
-        titleTextStyle: base.copyWith(
-          fontSize: 16,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-      cardColor: field,
-      dividerColor: divider,
+      dividerColor: colors.divider,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFallback,
       // 桌面端不要水波纹，悬停和按下只换底色。
       splashFactory: NoSplash.splashFactory,
-      hoverColor: hover,
-      highlightColor: const Color(0x0FFFFFFF),
-      focusColor: const Color(0x14FFFFFF),
-      progressIndicatorTheme: const ProgressIndicatorThemeData(
-        color: accent,
-        linearTrackColor: divider,
+      // 默认在 Windows 上会把输入框压矮 8，和旁边的按钮对不齐
+      visualDensity: VisualDensity.standard,
+      // 悬停、按下、焦点都由控件自己画。Material 自带的那层记着刚悬停时的透明度，
+      // 系统切换深浅后不会更新。
+      hoverColor: Colors.transparent,
+      highlightColor: Colors.transparent,
+      focusColor: Colors.transparent,
+      progressIndicatorTheme: ProgressIndicatorThemeData(
+        color: colors.link,
+        linearTrackColor: colors.border,
       ),
-      textSelectionTheme: const TextSelectionThemeData(
-        cursorColor: accent,
-        selectionColor: Color(0x5500F5A0),
-        selectionHandleColor: accent,
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: colors.link,
+        selectionColor: colors.selection,
+        selectionHandleColor: colors.link,
       ),
       tooltipTheme: TooltipThemeData(
         waitDuration: const Duration(milliseconds: 400),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-        decoration: BoxDecoration(
-          color: raised,
-          borderRadius: corners,
-          border: Border.all(color: border),
-        ),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: colors.popupDecoration(),
         textStyle: base.copyWith(fontSize: 12),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: panel,
+        backgroundColor: colors.panel,
         elevation: 0,
-        barrierColor: scrim,
-        shape: const RoundedRectangleBorder(
-          borderRadius: corners,
-          side: BorderSide(color: border),
+        barrierColor: colors.scrim,
+        shape: RoundedRectangleBorder(
+          borderRadius: cardCorners,
+          side: BorderSide(color: colors.border),
         ),
         titleTextStyle: base.copyWith(
-          fontSize: 15,
+          fontSize: 16,
           fontWeight: FontWeight.w600,
         ),
         contentTextStyle: base.copyWith(
-          color: text2,
+          color: colors.text2,
           fontSize: 13.5,
           height: 1.6,
         ),
       ),
       popupMenuTheme: PopupMenuThemeData(
-        color: panel,
-        elevation: 0,
-        shape: const RoundedRectangleBorder(
+        color: colors.popup,
+        elevation: 12,
+        shadowColor: Colors.black,
+        shape: RoundedRectangleBorder(
           borderRadius: corners,
-          side: BorderSide(color: border),
+          side: BorderSide(color: colors.border),
         ),
         textStyle: base.copyWith(fontSize: 13.5),
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
-        backgroundColor: accentSoft,
+        // 底、描边和内边距由 [_Toast] 画
+        backgroundColor: Colors.transparent,
         elevation: 0,
-        shape: const RoundedRectangleBorder(
-          borderRadius: corners,
-          side: BorderSide(color: accent),
-        ),
+        shape: const RoundedRectangleBorder(borderRadius: corners),
         contentTextStyle: base.copyWith(fontSize: 13),
       ),
       scrollbarTheme: ScrollbarThemeData(
         thickness: WidgetStateProperty.all(6),
-        radius: const Radius.circular(radius),
-        thumbColor: WidgetStateProperty.all(border),
-      ),
-      switchTheme: SwitchThemeData(
-        thumbColor: WidgetStateProperty.resolveWith(
-          (states) => states.contains(WidgetState.selected) ? accent : text3,
-        ),
-        trackColor: WidgetStateProperty.resolveWith(
-          (states) =>
-              states.contains(WidgetState.selected) ? accentSoft : field,
-        ),
+        radius: const Radius.circular(3),
+        thumbColor: WidgetStateProperty.all(colors.border),
       ),
       textTheme: TextTheme(
-        displayLarge: base.copyWith(fontSize: 32, letterSpacing: -0.5),
-        displayMedium: base.copyWith(fontSize: 28, letterSpacing: -0.5),
-        headlineLarge: base.copyWith(fontSize: 24),
-        headlineMedium: base.copyWith(fontSize: 20),
-        titleLarge: base.copyWith(fontSize: 18, fontWeight: FontWeight.w500),
         titleMedium: base.copyWith(fontSize: 15, fontWeight: FontWeight.w500),
         bodyLarge: base.copyWith(fontSize: 16),
         bodyMedium: base.copyWith(fontSize: 14),
-        bodySmall: base.copyWith(color: text2, fontSize: 12),
+        bodySmall: base.copyWith(color: colors.text2, fontSize: 12),
         labelLarge: base.copyWith(fontSize: 14, fontWeight: FontWeight.w500),
       ),
-      iconTheme: const IconThemeData(color: text2, size: 20),
-      iconButtonTheme: IconButtonThemeData(
-        style: IconButton.styleFrom(
-          foregroundColor: text2,
-          shape: _shape,
-          hoverColor: hover,
-        ),
-      ),
-      dividerTheme: const DividerThemeData(
-        color: divider,
+      iconTheme: IconThemeData(color: colors.text2, size: 20),
+      dividerTheme: DividerThemeData(
+        color: colors.divider,
         thickness: 1,
         space: 1,
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: field,
+        fillColor: colors.field,
         hoverColor: Colors.transparent,
-        hintStyle: base.copyWith(color: text3, fontSize: 14),
-        labelStyle: base.copyWith(color: text2, fontSize: 13),
-        floatingLabelStyle: base.copyWith(color: accent, fontSize: 13),
-        border: _inputBorder(border),
-        enabledBorder: _inputBorder(border),
-        disabledBorder: _inputBorder(divider),
-        focusedBorder: _inputBorder(accent),
-        errorBorder: _inputBorder(alert),
-        focusedErrorBorder: _inputBorder(alert),
+        hintStyle: base.copyWith(color: colors.text3, fontSize: 14),
+        errorStyle: base.copyWith(color: colors.alertText, fontSize: 12),
+        border: _inputBorder(colors.border),
+        enabledBorder: _inputBorder(colors.border),
+        focusedBorder: _inputBorder(colors.link),
+        errorBorder: _inputBorder(colors.alertText),
+        focusedErrorBorder: _inputBorder(colors.alertText),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 12,
           vertical: 12,
         ),
       ),
-      // 四种 Material 按钮对应四档：Filled / Elevated＝主，Outlined＝次，Text＝普通。
-      // 危险的两档用 [dangerButton]、[dangerFilledButton] 单独指定。
-      filledButtonTheme: FilledButtonThemeData(style: primaryButton),
-      elevatedButtonTheme: ElevatedButtonThemeData(style: primaryButton),
-      outlinedButtonTheme: OutlinedButtonThemeData(style: secondaryButton),
-      textButtonTheme: TextButtonThemeData(style: plainButton),
+      // Filled＝主按钮，Outlined 和 Text＝次要按钮；
+      // 不可恢复的操作用 [dangerFilledButton] 单独指定。
+      filledButtonTheme: FilledButtonThemeData(style: colors.primaryButton),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: colors.secondaryButton,
+      ),
+      textButtonTheme: TextButtonThemeData(style: colors.secondaryButton),
     );
   }
 }
@@ -399,7 +565,7 @@ class AppTheme {
 /// 安全状态
 enum SecurityStatus { verified, unverified }
 
-/// 安全状态徽章：常驻显示。全应用唯一保持圆形的元素。
+/// 安全状态徽章：常驻显示。核对过是浅色的盾牌，没核对过是黄色的。
 class SecurityIcon extends StatelessWidget {
   final SecurityStatus status;
   final double size;
@@ -409,52 +575,31 @@ class SecurityIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final verified = status == SecurityStatus.verified;
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: verified
-            ? AppTheme.securityVerified
-            : AppTheme.securityUnverified,
-        shape: BoxShape.circle,
-      ),
-      child: Center(
-        child: Icon(
-          verified ? Icons.done : Icons.priority_high,
-          size: size * 0.7,
-          color: verified ? AppTheme.onAccent : AppTheme.onAlert,
-        ),
-      ),
+    return Icon(
+      verified ? Icons.verified_user_outlined : Icons.gpp_maybe_outlined,
+      size: size,
+      color: verified ? context.colors.text2 : context.colors.amber,
+      semanticLabel: verified ? '已验证' : '未验证',
     );
   }
 }
 
-/// 联系人的字标：方框里放名字的第一个字。
-///
-/// 颜色只分在线和离线，不按人分色：在线是主色描边加右下角发光的小方点，离线是暗色。
+/// 联系人的头像：圆形，放名字的第一个字。在线时右下角有一个绿色的小圆点。
 class ContactMark extends StatelessWidget {
   const ContactMark({
     super.key,
     required this.name,
     this.online = false,
-    this.size = 40,
-    this.ring = AppTheme.panel,
+    this.size = 36,
+    this.ring,
   });
 
   final String name;
   final bool online;
   final double size;
 
-  /// 小方点外面那圈的颜色，要和字标所在的底色一样。
-  final Color ring;
-
-  /// 字标的前景色（描边和字）。测试用它确认颜色只跟在线状态有关。
-  static Color foregroundFor({required bool online}) =>
-      online ? AppTheme.accent : AppTheme.text3;
-
-  /// 字标的底色。
-  static Color backgroundFor({required bool online}) =>
-      online ? AppTheme.accentSoft : AppTheme.raised;
+  /// 小圆点外面那圈的颜色，要和头像所在的底色一样；不给就是面板色。
+  final Color? ring;
 
   @override
   Widget build(BuildContext context) {
@@ -462,45 +607,42 @@ class ContactMark extends StatelessWidget {
     final initial = trimmed.isEmpty
         ? '?'
         : String.fromCharCodes(trimmed.runes.take(1)).toUpperCase();
-    final fg = foregroundFor(online: online);
-    final dot = (size * 0.3).clamp(8.0, 12.0);
-    return SizedBox(
-      width: size,
-      height: size,
+    return SizedBox.square(
+      dimension: size,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
           Container(
-            width: size,
-            height: size,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: backgroundFor(online: online),
-              borderRadius: AppTheme.corners,
-              border: Border.all(color: fg, width: 1),
+              color: context.colors.avatar,
+              shape: BoxShape.circle,
             ),
             child: Text(
               initial,
               style: TextStyle(
-                color: fg,
-                fontSize: size * 0.42,
-                fontWeight: FontWeight.w600,
+                color: context.colors.text2,
+                fontSize: size * 0.4,
+                fontWeight: FontWeight.w500,
                 height: 1,
               ),
             ),
           ),
           if (online)
             Positioned(
-              right: -1,
-              bottom: -1,
+              right: -2,
+              bottom: -2,
               child: Container(
-                width: dot,
-                height: dot,
+                key: const ValueKey('online-dot'),
+                width: 13,
+                height: 13,
                 decoration: BoxDecoration(
-                  color: AppTheme.accent,
-                  borderRadius: AppTheme.corners,
-                  border: Border.all(color: ring, width: 2),
-                  boxShadow: AppTheme.glow,
+                  color: context.colors.online,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: ring ?? context.colors.panel,
+                    width: 2,
+                  ),
                 ),
               ),
             ),
@@ -510,40 +652,24 @@ class ContactMark extends StatelessWidget {
   }
 }
 
-/// 对话框标题旁、分组上方的等宽装饰标签。
-class TagLabel extends StatelessWidget {
-  const TagLabel(this.label, {super.key, this.color = AppTheme.accent});
-
-  final String label;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) =>
-      Text(label, style: AppTheme.tag(color: color));
-}
-
-/// 终端风格的对话框：标题栏（标题 + 装饰标签 + 关闭）、内容、右对齐的按钮。
-///
-/// [tag] 是标题旁的装饰：`PAIR_`、`VERIFY_`、`ABOUT_`、`CONFIRM_`、`DANGER_`。
+/// 对话框：标题栏（标题 + 关闭）、内容、右对齐的按钮。
 class TermDialog extends StatelessWidget {
   const TermDialog({
     super.key,
     required this.title,
-    required this.tag,
     required this.content,
     this.actions = const [],
     this.width = 440,
-    this.onClose,
+    this.closable = true,
   });
 
   final String title;
-  final String tag;
   final Widget content;
   final List<Widget> actions;
   final double width;
 
-  /// 右上角关闭按钮做的事；不给就是关掉对话框、不带返回值。
-  final VoidCallback? onClose;
+  /// 右上角的关闭按钮能不能点；正在做不能中断的事时给 false。
+  final bool closable;
 
   @override
   Widget build(BuildContext context) {
@@ -552,67 +678,61 @@ class TermDialog extends StatelessWidget {
       insetPadding: const EdgeInsets.all(24),
       child: Container(
         constraints: BoxConstraints(maxWidth: width),
-        decoration: const BoxDecoration(boxShadow: AppTheme.popupShadow),
+        decoration: BoxDecoration(
+          color: context.colors.panel,
+          borderRadius: AppTheme.cardCorners,
+          border: Border.fromBorderSide(
+            BorderSide(color: context.colors.border),
+          ),
+          boxShadow: context.colors.popupShadow,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Container(
-              height: 48,
-              padding: const EdgeInsets.only(left: 20, right: 6),
-              decoration: const BoxDecoration(
-                border: Border(bottom: BorderSide(color: AppTheme.divider)),
-              ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 12, 8),
               child: Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  // 标题和标签靠左占满，关闭按钮贴右边。
                   Expanded(
-                    child: Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            title,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.dialogTheme.titleTextStyle,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Padding(
-                          padding: const EdgeInsets.only(top: 3),
-                          child: TagLabel(tag),
-                        ),
-                      ],
+                    child: Text(
+                      title,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.dialogTheme.titleTextStyle,
                     ),
                   ),
                   TermIconButton(
                     tooltip: '关闭',
                     icon: Icons.close,
-                    iconSize: 16,
+                    iconSize: 18,
                     size: 32,
-                    onPressed: onClose ?? () => Navigator.of(context).pop(),
+                    onPressed: closable ? () => closeTermDialog(context) : null,
                   ),
                 ],
               ),
             ),
             Flexible(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.all(20),
-                child: DefaultTextStyle(
-                  style:
-                      theme.dialogTheme.contentTextStyle ??
-                      const TextStyle(color: AppTheme.text2),
+                padding: EdgeInsets.fromLTRB(
+                  20,
+                  0,
+                  20,
+                  actions.isEmpty ? 20 : 8,
+                ),
+                child: DefaultTextStyle.merge(
+                  style: theme.dialogTheme.contentTextStyle,
                   child: content,
                 ),
               ),
             ),
             if (actions.isNotEmpty)
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                // 内容滚动时在这里被切断，和按钮隔开一点
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
                 child: Wrap(
                   alignment: WrapAlignment.end,
-                  spacing: 10,
-                  runSpacing: 10,
+                  spacing: 8,
+                  runSpacing: 8,
                   children: actions,
                 ),
               ),
@@ -623,29 +743,57 @@ class TermDialog extends StatelessWidget {
   }
 }
 
-/// 发光的细进度线。[value] 为 null 时是不确定进度。
-class GlowProgress extends StatelessWidget {
-  const GlowProgress({super.key, this.value, this.color = AppTheme.accent});
+/// 窗口底部的一句提示；上一句还没消失的话马上换成新的。
+void showToast(BuildContext context, String text, {bool error = false}) {
+  ScaffoldMessenger.maybeOf(context)
+    ?..removeCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(
+        padding: EdgeInsets.zero,
+        content: _Toast(text, error: error),
+        duration: Duration(seconds: error ? 4 : 2),
+      ),
+    );
+}
 
-  final double? value;
-  final Color color;
+/// 提示的外观。自己画底色，是因为交给 [SnackBar] 的颜色在弹出那一刻就定死了，
+/// 显示期间系统切换深浅不会跟着变。
+class _Toast extends StatelessWidget {
+  const _Toast(this.text, {required this.error});
+
+  final String text;
+  final bool error;
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: 3,
-      child: LinearProgressIndicator(
-        value: value,
-        minHeight: 3,
-        color: color,
-        backgroundColor: AppTheme.divider,
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      decoration: context.colors.popupDecoration(
+        fill: error ? context.colors.alertSoft : null,
+        shadow: false,
       ),
+      child: Text(text),
     );
   }
 }
 
-/// 方形开关。开＝主色边、主色方块靠右；关＝暗边、暗方块靠左。
-/// [onChanged] 为 null 时不可点。
+/// 细进度线。
+class ThinProgress extends StatelessWidget {
+  const ThinProgress({super.key, required this.value});
+
+  final double value;
+
+  @override
+  Widget build(BuildContext context) {
+    return LinearProgressIndicator(
+      value: value,
+      minHeight: 4,
+      borderRadius: AppTheme.pill,
+    );
+  }
+}
+
+/// 开关。[onChanged] 为 null 时不可点。空格和回车也能拨。
 class TermSwitch extends StatelessWidget {
   const TermSwitch({super.key, required this.value, required this.onChanged});
 
@@ -654,36 +802,43 @@ class TermSwitch extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final enabled = onChanged != null;
-    final on = value && enabled;
+    final onChanged = this.onChanged;
+    final on = value && onChanged != null;
     return Semantics(
       toggled: value,
-      enabled: enabled,
-      child: MouseRegion(
-        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: enabled ? () => onChanged!(!value) : null,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Container(
-              width: 38,
-              height: 20,
-              padding: const EdgeInsets.all(2),
-              alignment: value ? Alignment.centerRight : Alignment.centerLeft,
-              decoration: BoxDecoration(
-                color: on ? AppTheme.accentSoft : AppTheme.field,
-                borderRadius: AppTheme.corners,
-                border: Border.all(
-                  color: on ? AppTheme.accent : AppTheme.border,
-                ),
-              ),
-              child: Container(
-                width: 14,
-                height: 14,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Pressable(
+          onPressed: onChanged == null ? null : () => onChanged(!value),
+          focusCorners: AppTheme.pill,
+          scale: Motion.widePressedScale,
+          builder: (context, states) => SizedBox(
+            height: 28,
+            child: Center(
+              widthFactor: 1,
+              child: AnimatedContainer(
+                duration: Motion.slide,
+                curve: Motion.curve,
+                width: 40,
+                height: 24,
+                padding: const EdgeInsets.all(3),
+                alignment: value ? Alignment.centerRight : Alignment.centerLeft,
                 decoration: BoxDecoration(
-                  color: on ? AppTheme.accent : AppTheme.text3,
-                  boxShadow: on ? AppTheme.glow : null,
+                  color: on ? context.colors.accent : context.colors.border,
+                  borderRadius: AppTheme.pill,
+                ),
+                child: AnimatedContainer(
+                  duration: Motion.slide,
+                  width: 18,
+                  height: 18,
+                  decoration: BoxDecoration(
+                    color: on
+                        ? context.colors.onAccent
+                        : onChanged == null
+                        ? context.colors.text3
+                        : context.colors.onAccent,
+                    shape: BoxShape.circle,
+                  ),
                 ),
               ),
             ),
@@ -694,80 +849,69 @@ class TermSwitch extends StatelessWidget {
   }
 }
 
-/// 带底色和描边的方形图标按钮。
-///
-/// Material 2 的 IconButton 不认 `style`，要底色和描边就得自己画。
-class SquareIconButton extends StatelessWidget {
-  const SquareIconButton({
+/// 有底色的圆形图标按钮：发送、去掉附件、回到底部。
+class RoundIconButton extends StatelessWidget {
+  const RoundIconButton({
     super.key,
     required this.icon,
     required this.tooltip,
     required this.onPressed,
-    this.size = 36,
-    this.iconSize = 18,
-    this.background = AppTheme.accentSoft,
-    this.foreground = AppTheme.accent,
-    this.borderColor = AppTheme.accent,
-    this.glow = false,
+    this.size = 28,
+    this.hitSize = 28,
+    this.iconSize = 16,
+    this.background,
+    this.foreground,
   });
 
   final IconData icon;
   final String tooltip;
   final VoidCallback? onPressed;
+
+  /// 看得见的直径。
   final double size;
+
+  /// 能点的范围，不小于 28。
+  final double hitSize;
   final double iconSize;
-  final Color background;
-  final Color foreground;
-  final Color borderColor;
-  final bool glow;
+
+  /// 不给就是主色底、白图标。
+  final Color? background;
+  final Color? foreground;
 
   @override
   Widget build(BuildContext context) {
+    final background = this.background;
     return Tooltip(
       message: tooltip,
       child: Pressable(
         onPressed: onPressed,
+        focusCorners: AppTheme.pill,
         builder: (context, states) {
           final disabled = states.contains(WidgetState.disabled);
-          final pressed = states.contains(WidgetState.pressed);
-          final hovered =
-              states.contains(WidgetState.hovered) ||
-              states.contains(WidgetState.focused);
-          // 实心的悬停提亮、按下压暗；暗底的悬停换成更亮的暗底。
-          final solid =
-              background == AppTheme.accent || background == AppTheme.alert;
-          final Color bg = disabled
-              ? AppTheme.raised
-              : pressed
-              ? Color.lerp(background, Colors.black, 0.18)!
-              : hovered
-              ? Color.lerp(
-                  background,
-                  solid ? Colors.white : borderColor,
-                  solid ? 0.18 : 0.12,
-                )!
-              : background;
-          return AnimatedContainer(
-            duration: Motion.fast,
-            curve: Motion.curve,
-            width: size,
-            height: size,
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: AppTheme.corners,
-              border: Border.all(
-                color: disabled ? AppTheme.divider : borderColor,
+          return SizedBox.square(
+            dimension: hitSize,
+            child: Center(
+              child: AnimatedContainer(
+                duration: Motion.fast,
+                curve: Motion.curve,
+                width: size,
+                height: size,
+                decoration: BoxDecoration(
+                  color: disabled
+                      ? context.colors.raised
+                      : background == null
+                      ? solidTint(context.colors.accent, states)
+                      : layerTint(context, background, states),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  icon,
+                  size: iconSize,
+                  color: disabled
+                      ? context.colors.text3
+                      : foreground ?? context.colors.onAccent,
+                ),
               ),
-              boxShadow: !disabled && (glow || hovered) && !pressed
-                  ? (borderColor == AppTheme.alert
-                        ? AppTheme.alertGlow
-                        : AppTheme.glow)
-                  : null,
-            ),
-            child: Icon(
-              icon,
-              size: iconSize,
-              color: disabled ? AppTheme.text3 : foreground,
             ),
           );
         },

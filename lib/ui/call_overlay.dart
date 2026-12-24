@@ -200,10 +200,7 @@ class _CallHostState extends State<CallHost> with WidgetsBindingObserver {
       case CallEndReason.timeout:
         return CallRecord(outgoing: outgoing, outcome: CallOutcome.noAnswer);
       case CallEndReason.missed:
-        return const CallRecord(
-          outgoing: false,
-          outcome: CallOutcome.missed,
-        );
+        return const CallRecord(outgoing: false, outcome: CallOutcome.missed);
       case CallEndReason.failed:
         return CallRecord(outgoing: outgoing, outcome: CallOutcome.failed);
       case null:
@@ -505,8 +502,8 @@ class CallBar extends StatelessWidget {
   /// 用来算通话时长；为空则取当前时间。测试可传入固定值。
   final DateTime? now;
 
-  /// 通话条窄于这个宽度就不显示麦克风电平，把地方让给名字和状态。
-  static const _micLevelMinWidth = 560.0;
+  /// 窄于这个宽度就不显示麦克风电平，线路也写得短一点，把地方让给名字和状态。
+  static const _roomyWidth = 560.0;
 
   @override
   Widget build(BuildContext context) {
@@ -514,133 +511,117 @@ class CallBar extends StatelessWidget {
     final displayName = name.isEmpty ? '未命名联系人' : name;
     final status = callStatusText(snapshot, now ?? DateTime.now());
     final active = snapshot.phase == CallPhase.active;
-    final live = active && !snapshot.reconnecting;
     final showStats =
         active ||
         snapshot.phase == CallPhase.connecting ||
         snapshot.phase == CallPhase.outgoing;
-    // 左侧色带和状态文字：红＝来电，绿＝通话中，黄＝还没接通或在重连，暗＝已结束。
-    final Color tone = switch (snapshot.phase) {
-      CallPhase.incoming => AppTheme.alert,
-      CallPhase.active => live ? AppTheme.accent : AppTheme.amber,
-      CallPhase.outgoing || CallPhase.connecting => AppTheme.amber,
-      CallPhase.ended || CallPhase.idle => AppTheme.border,
-    };
-    final ended = snapshot.phase == CallPhase.ended;
     final hasPath = active && path != null;
+    final roomy = MediaQuery.sizeOf(context).width >= _roomyWidth;
     return Material(
-      color: AppTheme.panel,
+      color: context.colors.panel,
       child: SafeArea(
         bottom: false,
         child: Container(
           width: double.infinity,
           // 来电、接通、结束一样高，状态一变聊天区不会被顶一下。
           constraints: const BoxConstraints(minHeight: 68),
-          padding: const EdgeInsets.fromLTRB(13, 9, 12, 9),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
           decoration: BoxDecoration(
-            border: Border(
-              left: BorderSide(color: tone, width: 3),
-              bottom: const BorderSide(color: AppTheme.divider),
-            ),
+            border: Border(bottom: BorderSide(color: context.colors.divider)),
           ),
           child: Row(
             children: [
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: live ? AppTheme.accentSoft : AppTheme.field,
-                  borderRadius: AppTheme.corners,
-                  border: Border.all(color: tone),
-                ),
-                child: Icon(
-                  ended ? Icons.call_end_outlined : Icons.call_outlined,
-                  size: 18,
-                  color: ended ? AppTheme.text3 : tone,
-                ),
-              ),
+              ContactMark(name: displayName),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            displayName,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: AppTheme.text,
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        Flexible(
-                          child: Text(
-                            status,
-                            overflow: TextOverflow.ellipsis,
-                            maxLines: 1,
-                            style: TextStyle(
-                              color: ended ? AppTheme.text2 : tone,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              fontFeatures: AppTheme.tabularFigures,
-                            ),
-                          ),
-                        ),
-                      ],
+                    Text(
+                      displayName,
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                      style: TextStyle(
+                        color: context.colors.text,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        height: 1.4,
+                      ),
                     ),
-                    if (hasPath || showStats)
-                      Row(
+                    // 有没有“详情”都占一样高，名字不会上下跳
+                    SizedBox(
+                      height: 28,
+                      child: Row(
                         children: [
+                          Flexible(
+                            // 地方不够时先省略线路，通话时长要一直看得全
+                            flex: hasPath ? 0 : 1,
+                            child: Text(
+                              status,
+                              overflow: TextOverflow.ellipsis,
+                              maxLines: 1,
+                              style: TextStyle(
+                                // 重新连接时提醒一下，其余状态都是普通说明
+                                color: snapshot.reconnecting && active
+                                    ? context.colors.amber
+                                    : context.colors.text2,
+                                fontSize: 12,
+                                height: 1.4,
+                                fontFeatures: AppTheme.tabularFigures,
+                              ),
+                            ),
+                          ),
                           if (hasPath) ...[
-                            const Icon(
+                            const SizedBox(width: 8),
+                            Icon(
                               Icons.lock_outline,
                               size: 12,
-                              color: AppTheme.text2,
+                              color: context.colors.text2,
                             ),
                             const SizedBox(width: 4),
                             Flexible(
                               child: Text(
-                                '端到端加密 · ${callPathLabel(path!)}',
+                                // 窄的时候只留线路，加密由前面的锁表示
+                                roomy
+                                    ? '端到端加密 · ${callPathLabel(path!)}'
+                                    : callPathLabel(path!),
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: AppTheme.text2,
+                                maxLines: 1,
+                                style: TextStyle(
+                                  color: context.colors.text2,
                                   fontSize: 12,
                                 ),
                               ),
                             ),
-                            const SizedBox(width: 10),
                           ],
-                          if (showStats)
+                          if (showStats) ...[
+                            const SizedBox(width: 8),
                             _DetailsToggle(
                               expanded: showDetails,
                               onPressed: onToggleDetails,
                             ),
+                          ],
                         ],
                       ),
+                    ),
                     AnimatedSize(
                       duration: Motion.medium,
                       curve: Motion.curve,
                       alignment: Alignment.topLeft,
                       child: showStats && showDetails
-                          ? _details()
+                          ? _details(context)
                           : const SizedBox(width: double.infinity),
                     ),
                   ],
                 ),
               ),
-              if (_showMicLevel(snapshot) &&
-                  MediaQuery.sizeOf(context).width >= _micLevelMinWidth) ...[
+              if (_showMicLevel(snapshot) && roomy) ...[
                 const SizedBox(width: 8),
                 MicLevelBar(level: snapshot.muted ? 0 : micLevel),
               ],
               const SizedBox(width: 12),
-              ..._actions(),
+              ..._actions(context),
             ],
           ),
         ),
@@ -648,8 +629,12 @@ class CallBar extends StatelessWidget {
     );
   }
 
-  Widget _details() {
-    final style = AppTheme.mono(color: AppTheme.text2, size: 11);
+  Widget _details(BuildContext context) {
+    final style = TextStyle(
+      color: context.colors.text2,
+      fontSize: 12,
+      fontFeatures: AppTheme.tabularFigures,
+    );
     final device = audioStats.playoutDevice;
     return SizedBox(
       width: double.infinity,
@@ -662,32 +647,27 @@ class CallBar extends StatelessWidget {
             style: style,
           ),
           if (device != null)
-            Text(
-              '播放设备：$device',
-              overflow: TextOverflow.ellipsis,
-              style: style,
-            ),
+            Text('播放设备：$device', overflow: TextOverflow.ellipsis, style: style),
         ],
       ),
     );
   }
 
-  List<Widget> _actions() {
+  List<Widget> _actions(BuildContext context) {
     switch (snapshot.phase) {
       case CallPhase.incoming:
         return [
           _BarButton(
             label: '拒接',
             icon: Icons.call_end,
-            style: AppTheme.dangerButton,
+            style: context.colors.secondaryButton,
             onPressed: () => unawaited(calls.decline()),
           ),
           const SizedBox(width: 8),
           _BarButton(
             label: '接听',
             icon: Icons.call,
-            style: AppTheme.primaryButton,
-            glow: AppTheme.glow,
+            style: context.colors.primaryButton,
             onPressed: () => unawaited(calls.accept()),
           ),
         ];
@@ -698,18 +678,16 @@ class CallBar extends StatelessWidget {
           _BarButton(
             label: snapshot.muted ? '取消静音' : '静音',
             icon: snapshot.muted ? Icons.mic_off : Icons.mic_none,
-            // 已静音时按钮亮起来，提醒对方现在听不到你。
-            style: snapshot.muted
-                ? AppTheme.secondaryButton
-                : AppTheme.plainButton,
+            style: context.colors.secondaryButton,
+            // 已静音时图标变黄，提醒对方现在听不到你。
+            iconColor: snapshot.muted ? context.colors.amber : null,
             onPressed: () => calls.setMuted(!snapshot.muted),
           ),
           const SizedBox(width: 8),
           _BarButton(
             label: '挂断',
             icon: Icons.call_end,
-            style: AppTheme.dangerFilledButton,
-            glow: AppTheme.alertGlow,
+            style: context.colors.dangerFilledButton,
             onPressed: () => unawaited(calls.hangup()),
           ),
         ];
@@ -718,7 +696,7 @@ class CallBar extends StatelessWidget {
           _BarButton(
             label: '关闭',
             icon: Icons.close,
-            style: AppTheme.plainButton,
+            style: context.colors.secondaryButton,
             onPressed: calls.dismiss,
           ),
         ];
@@ -740,26 +718,15 @@ class _DetailsToggle extends StatelessWidget {
     return Pressable(
       onPressed: onPressed,
       builder: (context, states) {
-        final lit =
-            states.contains(WidgetState.hovered) ||
-            states.contains(WidgetState.focused);
-        final color = lit ? AppTheme.text : AppTheme.text2;
+        final color = states.contains(WidgetState.hovered)
+            ? context.colors.text
+            : context.colors.text2;
         return ConstrainedBox(
           constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                '详情',
-                style: TextStyle(
-                  color: color,
-                  fontSize: 12,
-                  decoration: states.contains(WidgetState.focused)
-                      ? TextDecoration.underline
-                      : null,
-                  decorationColor: color,
-                ),
-              ),
+              Text('详情', style: TextStyle(color: color, fontSize: 12)),
               Icon(
                 expanded ? Icons.expand_less : Icons.expand_more,
                 size: 16,
@@ -779,7 +746,7 @@ class _BarButton extends StatelessWidget {
     required this.icon,
     required this.onPressed,
     required this.style,
-    this.glow,
+    this.iconColor,
   });
 
   final String label;
@@ -787,26 +754,16 @@ class _BarButton extends StatelessWidget {
   final VoidCallback onPressed;
   final ButtonStyle style;
 
-  /// 实心按钮外面的辉光。
-  final List<BoxShadow>? glow;
+  /// 不给就和文字一个颜色。
+  final Color? iconColor;
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: AppTheme.corners,
-        boxShadow: glow,
-      ),
-      child: TextButton.icon(
-        style: style.copyWith(
-          padding: WidgetStateProperty.all(
-            const EdgeInsets.symmetric(horizontal: 14),
-          ),
-        ),
-        onPressed: onPressed,
-        icon: Icon(icon),
-        label: Text(label),
-      ),
+    return TextButton.icon(
+      style: style,
+      onPressed: onPressed,
+      icon: Icon(icon, color: iconColor),
+      label: Text(label),
     );
   }
 }
@@ -908,7 +865,10 @@ class MicLevelBar extends StatelessWidget {
             Expanded(
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: i < filled ? AppTheme.accent : AppTheme.border,
+                  color: i < filled
+                      ? context.colors.text2
+                      : context.colors.border,
+                  borderRadius: AppTheme.pill,
                 ),
               ),
             ),

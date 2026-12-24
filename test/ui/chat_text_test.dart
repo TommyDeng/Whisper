@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -72,7 +73,7 @@ void main() {
         MessageText(
           'https://example.com',
           style: const TextStyle(fontSize: 14),
-          linkColor: AppTheme.accent,
+          linkColor: AppColors.dark.link,
           openLink: (url) async {
             opened.add(url);
             return true;
@@ -108,7 +109,7 @@ void main() {
         MessageText(
           'https://example.com',
           style: const TextStyle(fontSize: 14),
-          linkColor: AppTheme.accent,
+          linkColor: AppColors.dark.link,
           openLink: (url) async {
             opened.add(url);
             return true;
@@ -128,6 +129,16 @@ void main() {
     );
     await right.up();
     await tester.pump(const Duration(milliseconds: 300));
+
+    // 菜单文字用的是主题字体，没有落到“缺 Material”的红字黄线
+    final label = tester.renderObject<RenderParagraph>(
+      find.descendant(
+        of: find.text(kCopyLabel),
+        matching: find.byType(RichText),
+      ),
+    );
+    expect(label.text.style?.fontFamily, AppTheme.fontFamily);
+    expect(label.text.style?.decoration, isNot(TextDecoration.underline));
 
     for (final label in [
       kOpenLinkLabel,
@@ -162,10 +173,10 @@ void main() {
     );
     await tester.pumpWidget(
       host(
-        const MessageText(
+        MessageText(
           '你好啊',
-          style: TextStyle(fontSize: 14),
-          linkColor: AppTheme.accent,
+          style: const TextStyle(fontSize: 14),
+          linkColor: AppColors.dark.link,
         ),
       ),
     );

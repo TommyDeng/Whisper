@@ -5,9 +5,10 @@
 library;
 
 import 'dart:async';
-import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app_services.dart';
 import '../contact/contact.dart';
@@ -18,28 +19,42 @@ import '../pairing/pairing_manager.dart';
 import '../pairing/pairing_page.dart';
 import 'about.dart';
 import 'app_theme.dart';
+import 'busy_action.dart';
 import 'chat_screen.dart';
+import 'confirm_dialog.dart';
+import 'file_transfer_ui.dart' show openFileWithSystem;
+import 'safety_code_dialog.dart';
+import 'term_menu.dart';
 
 /// 联系人条目
 class ContactItem extends StatefulWidget {
+  const ContactItem({
+    super.key,
+    required this.contact,
+    required this.onTap,
+    required this.onMenu,
+    this.online = false,
+    this.unread = 0,
+    this.selected = false,
+    this.focused = false,
+  });
+
+  /// 行高，行与行之间不留空。
+  static const double height = 56;
+
   final Contact contact;
   final bool online;
   final int unread;
 
   /// 分栏时右边正在看的就是这位联系人。
   final bool selected;
-  final VoidCallback onTap;
-  final VoidCallback onDelete;
 
-  const ContactItem({
-    super.key,
-    required this.contact,
-    required this.onTap,
-    required this.onDelete,
-    this.online = false,
-    this.unread = 0,
-    this.selected = false,
-  });
+  /// 键盘正停在这一行上。
+  final bool focused;
+  final VoidCallback onTap;
+
+  /// 在这个位置（全局坐标）点了右键。
+  final ValueChanged<Offset> onMenu;
 
   @override
   State<ContactItem> createState() => _ContactItemState();
@@ -48,152 +63,264 @@ class ContactItem extends StatefulWidget {
 class _ContactItemState extends State<ContactItem> {
   var _hovered = false;
 
-  Contact get _contact => widget.contact;
+  @override
+  Widget build(BuildContext context) {
+    final contact = widget.contact;
+    final selected = widget.selected;
+    final rowColor = selected
+        ? context.colors.accentSoft
+        : (_hovered ? context.colors.hover : context.colors.panel);
+    final subtitle = !contact.hasSession
+        ? '旧版联系人，需要重新配对'
+        : (widget.online ? '在线' : '离线');
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          onSecondaryTapUp: (details) => widget.onMenu(details.globalPosition),
+          child: Container(
+            key: ValueKey('contact-row-${contact.deviceId}'),
+            height: ContactItem.height,
+            margin: const EdgeInsets.symmetric(horizontal: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              color: rowColor,
+              borderRadius: AppTheme.corners,
+            ),
+            foregroundDecoration: widget.focused
+                ? BoxDecoration(
+                    borderRadius: AppTheme.corners,
+                    border: Border.all(color: context.colors.link, width: 2),
+                  )
+                : null,
+            child: Row(
+              children: [
+                ContactMark(
+                  name: contact.name,
+                  online: widget.online,
+                  ring: rowColor,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              contact.name,
+                              style: TextStyle(
+                                color: selected
+                                    ? context.colors.textBright
+                                    : context.colors.text,
+                                fontSize: 14.5,
+                                fontWeight: widget.unread > 0
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Tooltip(
+                            message: contact.isVerified ? '已验证安全码' : '还没验证安全码',
+                            child: SecurityIcon(
+                              status: contact.isVerified
+                                  ? SecurityStatus.verified
+                                  : SecurityStatus.unverified,
+                              size: 14,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        style: TextStyle(
+                          color: context.colors.text2,
+                          fontSize: 12,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+                if (widget.unread > 0) ...[
+                  const SizedBox(width: 8),
+                  _UnreadBadge(count: widget.unread),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
-  /// 公钥的前 4 个字节，写成十六进制，前面带 `0x`。只是帮人认出是哪一把钥匙，不是安全码。
-  String get _fingerprint {
-    final key = _contact.x25519PublicKeyBase64;
-    try {
-      final bytes = base64.decode(base64.normalize(key));
-      if (bytes.length >= 4) {
-        final hex = bytes
-            .take(4)
-            .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-            .join();
-        return '0x$hex';
-      }
-    } on FormatException {
-      // 不是合法的 Base64（旧数据），退回原样显示。
+/// 可以用键盘操作的联系人列表。
+///
+/// 整个列表是一个 Tab 停留点：上下键移动，回车打开，菜单键或 Shift+F10 打开右键菜单。
+class ContactListView extends StatefulWidget {
+  const ContactListView({
+    super.key,
+    required this.contacts,
+    required this.selectedId,
+    required this.isOnline,
+    required this.unreadOf,
+    required this.onOpen,
+    required this.onMenu,
+  });
+
+  final List<Contact> contacts;
+  final String? selectedId;
+  final bool Function(Contact contact) isOnline;
+  final int Function(Contact contact) unreadOf;
+  final ValueChanged<Contact> onOpen;
+
+  /// 打开这位联系人的菜单；第二个参数是菜单要贴着的地方（全局坐标）。
+  final void Function(Contact contact, Rect anchor) onMenu;
+
+  @override
+  State<ContactListView> createState() => _ContactListViewState();
+}
+
+class _ContactListViewState extends State<ContactListView> {
+  final _focus = FocusNode(debugLabel: 'ContactList');
+  final _scroll = ScrollController();
+
+  /// 键盘停在哪一位；还没用过键盘时为 null，不画焦点框。
+  String? _cursorId;
+  int _cursorIndex = 0;
+
+  /// 一打开应用列表就有焦点（上下键马上能用），但先不画焦点框。
+  bool _autofocused = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(_onFocusChanged);
+  }
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _onFocusChanged() {
+    if (_focus.hasFocus) {
+      if (!_autofocused && _cursorId == null) _place(_current());
+      _autofocused = false;
     }
-    return key.length > 8 ? key.substring(0, 8) : key;
+    setState(() {});
+  }
+
+  /// 键盘现在停在第几位。那位被删掉了就停在原来的位置上；还没用过键盘时从选中的开始。
+  int _current() {
+    final contacts = widget.contacts;
+    final id = _cursorId ?? widget.selectedId;
+    final index = contacts.indexWhere((contact) => contact.deviceId == id);
+    return index >= 0 ? index : _cursorIndex.clamp(0, contacts.length - 1);
+  }
+
+  void _place(int index) {
+    _cursorIndex = index;
+    _cursorId = widget.contacts[index].deviceId;
+    if (!_scroll.hasClients) return;
+    final top = index * ContactItem.height;
+    final position = _scroll.position;
+    final low = top + ContactItem.height - position.viewportDimension;
+    final target = position.pixels.clamp(low, top).toDouble();
+    if (target != position.pixels) {
+      _scroll.jumpTo(target.clamp(0, position.maxScrollExtent).toDouble());
+    }
+  }
+
+  /// 第 [index] 行名字下面那一小块（全局坐标），菜单从这里弹出。
+  Rect _anchorOf(int index) {
+    final box = _focus.context!.findRenderObject()! as RenderBox;
+    final top = index * ContactItem.height - _scroll.offset;
+    return box.localToGlobal(Offset(64, top + ContactItem.height - 8)) &
+        Size.zero;
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent || widget.contacts.isEmpty) {
+      return KeyEventResult.ignored;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    final key = event.logicalKey;
+    final menu =
+        key == LogicalKeyboardKey.contextMenu ||
+        (key == LogicalKeyboardKey.f10 && keyboard.isShiftPressed);
+    if (!menu &&
+        (keyboard.isShiftPressed ||
+            keyboard.isControlPressed ||
+            keyboard.isAltPressed ||
+            keyboard.isMetaPressed)) {
+      return KeyEventResult.ignored;
+    }
+    final index = _current();
+    final last = widget.contacts.length - 1;
+    // 第一次按上下键先停在现在这一位，不跳过它
+    final moving = _cursorId != null;
+    switch (key) {
+      case LogicalKeyboardKey.arrowDown:
+        setState(() => _place(moving ? math.min(index + 1, last) : index));
+      case LogicalKeyboardKey.arrowUp:
+        setState(() => _place(moving ? math.max(index - 1, 0) : index));
+      case LogicalKeyboardKey.home:
+        setState(() => _place(0));
+      case LogicalKeyboardKey.end:
+        setState(() => _place(last));
+      case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter:
+        if (event is KeyDownEvent) {
+          setState(() => _place(index));
+          widget.onOpen(widget.contacts[index]);
+        }
+      default:
+        if (!menu) return KeyEventResult.ignored;
+        if (event is KeyDownEvent) {
+          setState(() => _place(index));
+          widget.onMenu(widget.contacts[index], _anchorOf(index));
+        }
+    }
+    return KeyEventResult.handled;
   }
 
   @override
   Widget build(BuildContext context) {
-    final selected = widget.selected;
-    final rowColor = selected
-        ? AppTheme.accentSoft
-        : (_hovered ? AppTheme.hover : AppTheme.panel);
-    const subtitleStyle = TextStyle(color: AppTheme.text2, fontSize: 12);
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onTap,
-        child: Container(
-          key: ValueKey('contact-row-${_contact.deviceId}'),
-          height: 60,
-          margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 1),
-          padding: const EdgeInsets.only(left: 8, right: 4),
-          decoration: BoxDecoration(
-            color: rowColor,
-            borderRadius: AppTheme.corners,
-            border: Border(
-              left: BorderSide(
-                color: selected ? AppTheme.accent : rowColor,
-                width: 2,
-              ),
-            ),
-          ),
-          child: Row(
-            children: [
-              ContactMark(
-                name: _contact.name,
-                online: widget.online,
-                ring: rowColor,
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            _contact.name,
-                            style: TextStyle(
-                              color: selected
-                                  ? AppTheme.textBright
-                                  : AppTheme.text,
-                              fontSize: 15,
-                              fontWeight: widget.unread > 0
-                                  ? FontWeight.w600
-                                  : FontWeight.w500,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Tooltip(
-                          message: _contact.isVerified ? '已验证安全码' : '还没验证安全码',
-                          child: SecurityIcon(
-                            status: _contact.isVerified
-                                ? SecurityStatus.verified
-                                : SecurityStatus.unverified,
-                            size: 13,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 3),
-                    if (!_contact.hasSession)
-                      const Text(
-                        '旧版联系人，需要重新配对',
-                        style: subtitleStyle,
-                        overflow: TextOverflow.ellipsis,
-                      )
-                    else
-                      Text.rich(
-                        TextSpan(
-                          children: [
-                            if (widget.online)
-                              const TextSpan(
-                                text: '在线',
-                                style: TextStyle(color: AppTheme.accent),
-                              )
-                            else
-                              const TextSpan(text: '离线'),
-                            TextSpan(
-                              text: '  $_fingerprint',
-                              style: AppTheme.mono(
-                                color: selected
-                                    ? AppTheme.text2
-                                    : AppTheme.text3,
-                              ),
-                            ),
-                          ],
-                        ),
-                        style: subtitleStyle,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                  ],
-                ),
-              ),
-              if (widget.unread > 0) ...[
-                _UnreadBadge(count: widget.unread),
-                const SizedBox(width: 4),
-              ],
-              // 删除按钮平时收着，鼠标移到这一行才出现；位置一直占着，行内不会跳。
-              Visibility(
-                visible: _hovered,
-                maintainSize: true,
-                maintainAnimation: true,
-                maintainState: true,
-                child: TermIconButton(
-                  tooltip: '删除联系人',
-                  size: 30,
-                  iconSize: 16,
-                  icon: Icons.close,
-                  hoverColor: AppTheme.alert,
-                  onPressed: widget.onDelete,
-                ),
-              ),
-            ],
-          ),
-        ),
+    final cursor = _focus.hasFocus && _cursorId != null ? _current() : -1;
+    return Focus(
+      focusNode: _focus,
+      autofocus: true,
+      onKeyEvent: _onKey,
+      child: ListView.builder(
+        controller: _scroll,
+        itemExtent: ContactItem.height,
+        itemCount: widget.contacts.length,
+        itemBuilder: (context, index) {
+          final contact = widget.contacts[index];
+          return ContactItem(
+            contact: contact,
+            online: widget.isOnline(contact),
+            unread: widget.unreadOf(contact),
+            selected: contact.deviceId == widget.selectedId,
+            focused: index == cursor,
+            onTap: () => widget.onOpen(contact),
+            onMenu: (position) => widget.onMenu(contact, position & Size.zero),
+          );
+        },
       ),
     );
   }
@@ -208,6 +335,9 @@ class ContactsListScreen extends StatefulWidget {
     this.isOnline,
     this.chatBuilder,
     this.removeContact,
+    this.saveVerified,
+    this.clearAllData,
+    this.updates,
   });
 
   /// 下面几个参数只给测试用：正式界面读本地库、走 [AppServices]。
@@ -218,6 +348,11 @@ class ContactsListScreen extends StatefulWidget {
   /// 造聊天界面；[onBack] 只在单栏时不为 null。
   final Widget Function(Contact contact, VoidCallback? onBack)? chatBuilder;
   final Future<void> Function(Contact contact)? removeContact;
+  final Future<void> Function(Contact contact, bool verified)? saveVerified;
+  final Future<void> Function()? clearAllData;
+
+  /// 消息、文件、在线状态有更新。
+  final Stream<void>? updates;
 
   @override
   State<ContactsListScreen> createState() => _ContactsListScreenState();
@@ -230,14 +365,32 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
   Map<String, int> _unread = {};
   bool _isLoading = true;
 
+  /// 正在删除的联系人：列表里先去掉，没删成再放回原位。
+  final _removing = <String>{};
+
+  /// 各个入口打开的窗口：没关之前再点无效。
+  final _busy = BusyGroup();
+
+  /// 消息和文件的更新合在一起，过这么久才刷新一次列表。
+  static const _refreshDelay = Duration(milliseconds: 100);
+  Timer? _refresh;
+  Future<void>? _loading;
+  bool _loadAgain = false;
+
   /// 正在看的联系人（按设备 id 记）。分栏时显示在右边，单栏时整页显示。
   String? _selectedId;
 
+  /// 造好的聊天界面。刷新列表时原样再用，聊天区不跟着重画。
+  ({Contact contact, bool back, Widget widget})? _chat;
+
+  List<Contact> get _visible => [
+    for (final contact in _contacts)
+      if (!_removing.contains(contact.deviceId)) contact,
+  ];
+
   Contact? get _selected {
-    final id = _selectedId;
-    if (id == null) return null;
-    for (final contact in _contacts) {
-      if (contact.deviceId == id) return contact;
+    for (final contact in _visible) {
+      if (contact.deviceId == _selectedId) return contact;
     }
     return null;
   }
@@ -245,9 +398,15 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
   @override
   void initState() {
     super.initState();
+    final updates = widget.updates;
     _subscriptions.addAll([
       // 新消息会改变排序，在线状态会改变副标题
-      _services.messaging.updates.listen((_) => unawaited(_loadContacts())),
+      if (updates != null)
+        updates.listen((_) => _scheduleRefresh())
+      else ...[
+        _services.messaging.updates.listen((_) => _scheduleRefresh()),
+        _services.files.updates.listen((_) => _scheduleRefresh()),
+      ],
       _services.pairing.changes.listen((_) {
         if (mounted) setState(() {});
       }),
@@ -256,38 +415,55 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
           unawaited(_loadContacts());
         }
       }),
-      _services.files.updates.listen((_) => unawaited(_loadContacts())),
     ]);
     unawaited(_loadContacts());
   }
 
   @override
   void dispose() {
+    _refresh?.cancel();
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
+    _busy.dispose();
     super.dispose();
   }
 
-  Future<void> _loadContacts() async {
-    List<Contact> contacts;
-    Map<String, int> unread;
-    try {
-      contacts = await (widget.loadContacts ?? ContactStore.getAllContacts)();
-    } catch (_) {
-      contacts = _contacts;
+  void _scheduleRefresh() {
+    _refresh ??= Timer(_refreshDelay, () => unawaited(_loadContacts()));
+  }
+
+  /// 重新读联系人和未读数。正在读的话，读完再读一次，不会用旧结果盖掉新的。
+  Future<void> _loadContacts() {
+    _refresh?.cancel();
+    _refresh = null;
+    _loadAgain = true;
+    return _loading ??= _load();
+  }
+
+  Future<void> _load() async {
+    while (_loadAgain && mounted) {
+      _loadAgain = false;
+      List<Contact> contacts;
+      Map<String, int> unread;
+      try {
+        contacts = await (widget.loadContacts ?? ContactStore.getAllContacts)();
+      } catch (_) {
+        contacts = _contacts;
+      }
+      try {
+        unread = await (widget.loadUnread ?? LocalDatabase.unreadCounts)();
+      } catch (_) {
+        unread = _unread;
+      }
+      if (!mounted) break;
+      setState(() {
+        _contacts = contacts;
+        _unread = unread;
+        _isLoading = false;
+      });
     }
-    try {
-      unread = await (widget.loadUnread ?? LocalDatabase.unreadCounts)();
-    } catch (_) {
-      unread = _unread;
-    }
-    if (!mounted) return;
-    setState(() {
-      _contacts = contacts;
-      _unread = unread;
-      _isLoading = false;
-    });
+    _loading = null;
   }
 
   int _unreadFor(Contact contact) {
@@ -301,129 +477,148 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
     return count;
   }
 
-  Future<void> _openPairing() async {
-    await showPairingDialog(context);
-    await _loadContacts();
-  }
+  /// 打开一个窗口；它关掉之前，同一个入口再点无效。
+  void _openOnce(String name, Future<void> Function() open) =>
+      unawaited(_busy.of(name).run(open));
 
-  Future<void> _openChat(Contact contact) async {
+  void _openPairing() => _openOnce('pairing', () async {
+    if (mounted) await showPairingDialog(context);
+    await _loadContacts();
+  });
+
+  void _openChat(Contact contact) {
     if (!contact.hasSession) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('这位联系人是旧版本添加的，请删除后重新配对。')));
+      showToast(context, '这位联系人是旧版本添加的，请删除后重新配对。');
       return;
     }
+    if (_selectedId == contact.deviceId) return;
+    // 让出焦点，新的聊天界面打开后输入框才能拿到
+    FocusManager.instance.primaryFocus?.unfocus();
     // 不跳页：分栏时换右边的内容，单栏时在原地换成聊天。
     setState(() => _selectedId = contact.deviceId);
   }
 
   void _closeChat() {
+    // 让出焦点，回到列表后上下键马上能用
+    FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _selectedId = null);
     unawaited(_loadContacts());
   }
 
-  Future<void> _deleteContact(Contact contact) async {
-    final confirmed = await showTermDialog<bool>(
-      context: context,
-      builder: (context) => TermDialog(
-        title: '删除 ${contact.name}？',
-        tag: 'DANGER_',
-        width: 400,
-        content: const Text('本机上与这位联系人的聊天记录会一并删除，且无法恢复。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            style: AppTheme.dangerFilledButton,
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('删除'),
-          ),
-        ],
-      ),
+  void _openContactMenu(Contact contact, Rect anchor) {
+    unawaited(
+      showTermMenu(context, anchor, [
+        TermMenuItem(
+          '查看安全码',
+          () => _openOnce('safety', () => _showSafetyCode(contact)),
+        ),
+        TermMenuItem(
+          '删除联系人…',
+          () => _openOnce('delete', () => _deleteContact(contact)),
+          danger: true,
+        ),
+      ]),
     );
-    if (confirmed != true) return;
-    // 删的是正在看的人：先把右边收回空状态，聊天界面不再碰已删除的会话。
-    if (_selectedId == contact.deviceId && mounted) {
-      setState(() => _selectedId = null);
+  }
+
+  Future<void> _showSafetyCode(Contact contact) async {
+    if (!mounted) return;
+    final changed = await showSafetyCodeDialog(
+      context,
+      contact,
+      save: (verified) =>
+          widget.saveVerified?.call(contact, verified) ??
+          ContactStore.updateContactVerification(contact.deviceId, verified),
+    );
+    if (changed != null) await _loadContacts();
+  }
+
+  Future<void> _deleteContact(Contact contact) async {
+    if (!mounted) return;
+    final confirmed = await showTermConfirm(
+      context,
+      title: '删除 ${contact.name}？',
+      body: '本机上与这位联系人的聊天记录会一并删除，且无法恢复。',
+      confirmLabel: '删除',
+      danger: true,
+    );
+    if (confirmed) unawaited(_remove(contact));
+  }
+
+  /// 那一行（和右边正开着的聊天）先收起，再真的删；没删成就放回来。
+  Future<void> _remove(Contact contact) async {
+    final id = contact.deviceId;
+    if (!mounted || !_removing.add(id)) return;
+    setState(() {});
+    try {
+      await (widget.removeContact ?? _services.removeContact)(contact);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _removing.remove(id));
+      showToast(context, '没能删除 ${contact.name}，请再试一次。', error: true);
+      return;
     }
-    await (widget.removeContact ?? _services.removeContact)(contact);
+    if (_selectedId == id) _selectedId = null;
     await _loadContacts();
+    if (mounted) setState(() => _removing.remove(id));
   }
 
   Future<void> _clearAllData() async {
-    final confirmed = await showTermDialog<bool>(
-      context: context,
-      builder: (context) => TermDialog(
-        title: '清除全部数据？',
-        tag: 'DANGER_',
-        width: 400,
-        content: const Text(
+    if (!mounted) return;
+    var message = '已清除全部数据';
+    var failed = false;
+    final confirmed = await showTermConfirm(
+      context,
+      title: '清除全部数据？',
+      body:
           '本机上的聊天记录、联系人和你的身份都会被删除，且无法恢复。\n\n'
           '之后你会得到一个新的身份，需要和每位联系人重新配对。对方设备上的记录不受影响。',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            style: AppTheme.dangerFilledButton,
-            onPressed: () => Navigator.of(context).pop(true),
-            child: const Text('全部清除'),
+      confirmLabel: '全部清除',
+      danger: true,
+      onConfirm: () async {
+        // 先收起聊天，它不再碰正在删的数据
+        if (mounted) setState(() => _selectedId = null);
+        try {
+          await (widget.clearAllData ?? _services.clearAllData)();
+        } catch (_) {
+          message = '没能清除完，请重启应用后再试一次';
+          failed = true;
+        }
+        await _loadContacts();
+      },
+    );
+    if (confirmed && mounted) showToast(context, message, error: failed);
+  }
+
+  /// 「更多」菜单：贴着按钮下沿弹出。
+  void _openMoreMenu(BuildContext buttonContext) {
+    final button = buttonContext.findRenderObject()! as RenderBox;
+    unawaited(
+      showTermMenu(
+        context,
+        button.localToGlobal(const Offset(0, 4)) & button.size,
+        [
+          TermMenuItem(
+            '清除全部数据…',
+            () => _openOnce('clear', _clearAllData),
+            danger: true,
           ),
         ],
       ),
     );
-    if (confirmed != true) return;
-    String message = '已清除全部数据';
-    if (mounted) setState(() => _selectedId = null);
-    try {
-      await _services.clearAllData();
-    } catch (_) {
-      message = '没能清除完，请重启应用后再试一次';
-    }
-    await _loadContacts();
+  }
+
+  void _openAbout() => _openOnce('about', () async {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
-  }
-
-  /// 「更多」菜单：贴着按钮下沿弹出。
-  Future<void> _openMoreMenu(BuildContext buttonContext) async {
-    final button = buttonContext.findRenderObject() as RenderBox;
-    final overlay =
-        Overlay.of(buttonContext).context.findRenderObject() as RenderBox;
-    final topLeft = button.localToGlobal(
-      Offset(0, button.size.height + 4),
-      ancestor: overlay,
-    );
-    final chosen = await showMenu<String>(
-      context: buttonContext,
-      constraints: const BoxConstraints(minWidth: 180),
-      position: RelativeRect.fromRect(
-        topLeft & button.size,
-        Offset.zero & overlay.size,
-      ),
-      items: const [
-        PopupMenuItem(
-          value: 'clear',
-          child: Text('清除全部数据…', style: TextStyle(color: AppTheme.alert)),
-        ),
-      ],
-    );
-    if (chosen == 'clear') await _clearAllData();
-  }
-
-  void _openAbout() => unawaited(
-    showAboutWhisperDialog(
+    await showAboutWhisperDialog(
       context,
       autostart: Autostart.forPlatform(),
       updater: GithubAppUpdater.forPlatform(),
       onQuitForUpdate: _services.window.quit,
-    ),
-  );
+      openLogFolder: () async =>
+          openFileWithSystem((await _services.errorLog.directory()).path),
+    );
+  });
 
   /// 窗口至少这么宽才分栏；再窄就退回单栏（先列表，点进去是整页聊天）。
   static const double splitMinWidth = 720;
@@ -473,22 +668,41 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
   }
 
   Widget _buildChat(Contact contact, {VoidCallback? onBack}) {
-    final builder = widget.chatBuilder;
-    if (builder != null) return builder(contact, onBack);
-    return ChatScreen(
-      // 换人就换一个新的聊天界面：没发出去的字不带到别人那里。
-      key: ValueKey('chat-${contact.deviceId}'),
-      contactName: contact.name,
-      contact: contact,
-      onBack: onBack,
-      onRead: () => unawaited(_loadContacts()),
-    );
+    final cached = _chat;
+    if (cached != null &&
+        cached.back == (onBack != null) &&
+        _sameForChat(cached.contact, contact)) {
+      return cached.widget;
+    }
+    final chat =
+        widget.chatBuilder?.call(contact, onBack) ??
+        ChatScreen(
+          // 换人就换一个新的聊天界面：没发出去的字不带到别人那里。
+          key: ValueKey('chat-${contact.deviceId}'),
+          contactName: contact.name,
+          contact: contact,
+          onBack: onBack,
+          onRead: _scheduleRefresh,
+          onContactChanged: _scheduleRefresh,
+        );
+    _chat = (contact: contact, back: onBack != null, widget: chat);
+    return chat;
   }
+
+  /// 聊天界面用得到的内容都没变（最后一条消息的时间不算）。
+  static bool _sameForChat(Contact a, Contact b) =>
+      a.deviceId == b.deviceId &&
+      a.sessionId == b.sessionId &&
+      a.peerRole == b.peerRole &&
+      a.name == b.name &&
+      a.safetyCode == b.safetyCode &&
+      a.isVerified == b.isVerified &&
+      a.burnAfterRead == b.burnAfterRead;
 
   Widget _buildSidebar(Contact? selected) {
     final pendingRequests = _services.pairing.incomingRequests.length;
     return ColoredBox(
-      color: AppTheme.panel,
+      color: context.colors.panel,
       child: Column(
         children: [
           SizedBox(
@@ -498,25 +712,18 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  const Flexible(
+                  Expanded(
                     child: Text(
                       '耳语',
                       overflow: TextOverflow.clip,
                       softWrap: false,
                       style: TextStyle(
-                        color: AppTheme.text,
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -0.3,
+                        color: context.colors.text,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  const Padding(
-                    padding: EdgeInsets.only(top: 8),
-                    child: TagLabel('WHISPER_'),
-                  ),
-                  const Spacer(),
                   TermIconButton(
                     tooltip: '添加联系人 / 我的邀请码',
                     size: _headerButton,
@@ -534,7 +741,7 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
                       tooltip: '更多',
                       size: _headerButton,
                       icon: Icons.more_horiz,
-                      onPressed: () => unawaited(_openMoreMenu(buttonContext)),
+                      onPressed: () => _openMoreMenu(buttonContext),
                     ),
                   ),
                 ],
@@ -544,9 +751,9 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
           ValueListenableBuilder(
             valueListenable: _services.identityManager.unavailable,
             builder: (context, unavailable, _) => unavailable
-                ? const _SidebarNotice(
+                ? _SidebarNotice(
                     icon: Icons.key_off_outlined,
-                    color: AppTheme.alert,
+                    color: context.colors.alertText,
                     text:
                         '读不到本机的身份密钥，暂时不能收发消息。正在自动重试；'
                         '如果一直这样，先重启电脑再看。',
@@ -558,7 +765,7 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
             builder: (context, _) => switch (_services.updates.available) {
               final version? => _SidebarNotice(
                 icon: Icons.system_update_alt,
-                color: AppTheme.amber,
+                color: context.colors.amber,
                 text: '有新版本 $version',
                 onTap: _openAbout,
               ),
@@ -568,29 +775,12 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
           if (pendingRequests > 0)
             _SidebarNotice(
               icon: Icons.person_add_outlined,
-              color: AppTheme.accent,
-              background: AppTheme.accentSoft,
+              color: context.colors.text,
+              background: context.colors.accentSoft,
               text: '有 $pendingRequests 个配对请求等你处理',
               onTap: _openPairing,
             ),
           Expanded(child: _buildList(selected)),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.shield_outlined,
-                  size: 14,
-                  color: AppTheme.text3,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  'E2EE · X25519',
-                  style: AppTheme.mono(color: AppTheme.text3),
-                ),
-              ],
-            ),
-          ),
         ],
       ),
     );
@@ -600,7 +790,8 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
     if (_isLoading) {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
     }
-    if (_contacts.isEmpty) {
+    final contacts = _visible;
+    if (contacts.isEmpty) {
       return Center(
         child: _EmptyState(
           icon: Icons.person_add_outlined,
@@ -614,21 +805,15 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
         ),
       );
     }
-    return ListView.builder(
-      itemCount: _contacts.length,
-      itemBuilder: (context, index) {
-        final contact = _contacts[index];
-        return ContactItem(
-          contact: contact,
-          online:
-              widget.isOnline?.call(contact) ??
-              _services.messaging.peerOnline(contact.sessionId),
-          unread: _unreadFor(contact),
-          selected: selected?.deviceId == contact.deviceId,
-          onTap: () => unawaited(_openChat(contact)),
-          onDelete: () => unawaited(_deleteContact(contact)),
-        );
-      },
+    return ContactListView(
+      contacts: contacts,
+      selectedId: selected?.deviceId,
+      isOnline: (contact) =>
+          widget.isOnline?.call(contact) ??
+          _services.messaging.peerOnline(contact.sessionId),
+      unreadOf: _unreadFor,
+      onOpen: _openChat,
+      onMenu: _openContactMenu,
     );
   }
 }
@@ -639,9 +824,9 @@ class _NoChatSelected extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const ColoredBox(
-      color: AppTheme.bg,
-      child: Center(
+    return ColoredBox(
+      color: context.colors.bg,
+      child: const Center(
         child: _EmptyState(
           icon: Icons.chat_bubble_outline,
           title: '选一个联系人开始聊天',
@@ -676,18 +861,17 @@ class _EmptyState extends StatelessWidget {
             width: 56,
             height: 56,
             decoration: BoxDecoration(
-              color: AppTheme.field,
-              borderRadius: AppTheme.corners,
-              border: Border.all(color: AppTheme.border),
+              color: context.colors.raised,
+              shape: BoxShape.circle,
             ),
-            child: Icon(icon, size: 26, color: AppTheme.accent),
+            child: Icon(icon, size: 24, color: context.colors.text2),
           ),
           const SizedBox(height: 16),
           Text(
             title,
             textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: AppTheme.text,
+            style: TextStyle(
+              color: context.colors.text,
               fontSize: 15,
               fontWeight: FontWeight.w600,
             ),
@@ -696,7 +880,7 @@ class _EmptyState extends StatelessWidget {
           Text(
             subtitle,
             textAlign: TextAlign.center,
-            style: const TextStyle(color: AppTheme.text2, fontSize: 12.5),
+            style: TextStyle(color: context.colors.text2, fontSize: 12.5),
           ),
           if (action != null) ...[const SizedBox(height: 18), action!],
         ],
@@ -717,8 +901,8 @@ class _UnreadBadge extends StatelessWidget {
       constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
       padding: const EdgeInsets.symmetric(horizontal: 6),
       decoration: BoxDecoration(
-        color: AppTheme.alert,
-        borderRadius: AppTheme.corners,
+        color: context.colors.alert,
+        borderRadius: AppTheme.pill,
       ),
       // 不用 Container 的 alignment：它会把角标撑满整行的高度。
       child: Center(
@@ -726,10 +910,11 @@ class _UnreadBadge extends StatelessWidget {
         heightFactor: 1,
         child: Text(
           label,
-          style: const TextStyle(
-            color: AppTheme.onAlert,
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
+          style: TextStyle(
+            color: context.colors.onAlert,
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            fontFeatures: AppTheme.tabularFigures,
           ),
         ),
       ),
@@ -743,49 +928,57 @@ class _SidebarNotice extends StatelessWidget {
     required this.icon,
     required this.color,
     required this.text,
-    this.background = AppTheme.field,
+    this.background,
     this.onTap,
   });
 
   final IconData icon;
   final Color color;
-  final Color background;
+
+  /// 不给就是输入底。
+  final Color? background;
   final String text;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
+    final onTap = this.onTap;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: background,
-            borderRadius: AppTheme.corners,
-          ),
-          child: Row(
-            children: [
-              Icon(icon, size: 16, color: color),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  text,
-                  style: TextStyle(
-                    color: color,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-              ),
-              if (onTap != null)
-                Icon(Icons.chevron_right, size: 18, color: color),
-            ],
-          ),
-        ),
-      ),
+      padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+      child: onTap == null
+          ? _content(context, const {})
+          : Pressable(
+              onPressed: onTap,
+              scale: Motion.widePressedScale,
+              builder: (context, states) => _content(context, states),
+            ),
     );
   }
+
+  Widget _content(BuildContext context, Set<WidgetState> states) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+    decoration: BoxDecoration(
+      color: layerTint(context, background ?? context.colors.field, states),
+      borderRadius: AppTheme.corners,
+    ),
+    child: Row(
+      children: [
+        Icon(icon, size: 16, color: color),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Text(
+            text,
+            style: TextStyle(
+              color: color,
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              height: 1.5,
+            ),
+          ),
+        ),
+        if (onTap != null) Icon(Icons.chevron_right, size: 18, color: color),
+      ],
+    ),
+  );
 }

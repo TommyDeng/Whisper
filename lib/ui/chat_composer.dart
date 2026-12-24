@@ -47,132 +47,124 @@ class ChatComposer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final line = _fontSize * _lineHeight;
+    const line = _fontSize * _lineHeight;
     final lines = (maxHeight * 0.55 / line).floor().clamp(2, maxLines);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 10, 20, 16),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ListenableBuilder(
-            listenable: draft,
-            builder: (context, _) => draft.attachments.isEmpty
-                ? const SizedBox.shrink()
-                : Padding(
-                    padding: const EdgeInsets.only(left: 40, bottom: 8),
-                    child: AttachmentTray(
-                      items: draft.attachments,
-                      onRemove: draft.remove,
-                      disabled: burn,
-                      maxHeight: math.min(
-                        AttachmentTray.tileHeight * 2 + 8,
-                        maxHeight * 0.35,
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      child: ListenableBuilder(
+        listenable: focusNode,
+        builder: (context, child) => AnimatedContainer(
+          duration: Motion.fast,
+          padding: const EdgeInsets.all(_inset),
+          decoration: BoxDecoration(
+            color: context.colors.field,
+            borderRadius: AppTheme.composerCorners,
+            border: Border.all(
+              color: focusNode.hasFocus
+                  ? context.colors.focusLine
+                  : context.colors.border,
+            ),
+          ),
+          child: child,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ListenableBuilder(
+              listenable: draft,
+              builder: (context, _) => draft.attachments.isEmpty
+                  ? const SizedBox.shrink()
+                  : Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: AttachmentTray(
+                        items: draft.attachments,
+                        onRemove: draft.remove,
+                        disabled: burn,
+                        maxHeight: math.min(
+                          AttachmentTray.tileHeight * 2 + 8,
+                          maxHeight * 0.35,
+                        ),
                       ),
                     ),
-                  ),
-          ),
-          Row(
-            // 按钮贴着最后一行
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Padding(
-                padding: const EdgeInsets.only(bottom: 2),
-                child: BusyIconButton(
-                  tooltip: burn ? kBurnDisablesFileSend : '发送文件',
-                  icon: Icons.attach_file,
-                  controller: attachBusy,
-                  system: true,
-                  onRun: burn ? null : onAttach,
-                ),
-              ),
-              const SizedBox(width: 4),
-              Expanded(child: _buildField(lines)),
-            ],
-          ),
-        ],
+            ),
+            _buildField(context, lines),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildField(int lines) {
-    return ListenableBuilder(
-      listenable: focusNode,
-      builder: (context, child) => AnimatedContainer(
-        duration: Motion.fast,
-        decoration: BoxDecoration(
-          color: AppTheme.field,
-          borderRadius: AppTheme.corners,
-          border: Border.all(
-            color: focusNode.hasFocus ? AppTheme.accent : AppTheme.border,
-          ),
+  /// 按钮离输入框边 5，加上 1 的描边正好是 6：20 的圆角里套一个直径 28 的圆。
+  static const double _inset = 5;
+
+  Widget _buildField(BuildContext context, int lines) {
+    return Row(
+      // 按钮贴着最后一行
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        BusyIconButton(
+          tooltip: burn ? kBurnDisablesFileSend : '发送文件',
+          icon: Icons.attach_file,
+          size: 28,
+          iconSize: 18,
+          controller: attachBusy,
+          system: true,
+          onRun: burn ? null : onAttach,
         ),
-        child: child,
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Expanded(
-            child: Actions(
-              // Ctrl+V、Shift+Insert 都走这里；右键菜单里的粘贴也调同一个函数
-              actions: {
-                PasteTextIntent: CallbackAction<PasteTextIntent>(
-                  onInvoke: (_) {
-                    onPaste();
-                    return null;
-                  },
+        Expanded(
+          child: Actions(
+            // Ctrl+V、Shift+Insert 都走这里；右键菜单里的粘贴也调同一个函数
+            actions: {
+              PasteTextIntent: CallbackAction<PasteTextIntent>(
+                onInvoke: (_) {
+                  onPaste();
+                  return null;
+                },
+              ),
+            },
+            child: Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              onKeyEvent: _onKey,
+              child: TextField(
+                controller: draft.text,
+                focusNode: focusNode,
+                autofocus: true,
+                minLines: 1,
+                maxLines: lines,
+                keyboardType: TextInputType.multiline,
+                textInputAction: TextInputAction.newline,
+                style: TextStyle(
+                  color: context.colors.text,
+                  fontSize: _fontSize,
+                  height: _lineHeight,
                 ),
-              },
-              child: Focus(
-                canRequestFocus: false,
-                skipTraversal: true,
-                onKeyEvent: _onKey,
-                child: TextField(
-                  controller: draft.text,
-                  focusNode: focusNode,
-                  autofocus: true,
-                  minLines: 1,
-                  maxLines: lines,
-                  keyboardType: TextInputType.multiline,
-                  textInputAction: TextInputAction.newline,
-                  style: const TextStyle(
-                    color: AppTheme.text,
+                contextMenuBuilder: _contextMenu,
+                decoration: InputDecoration(
+                  hintText: burn ? '输入消息（阅后即焚）' : '输入消息',
+                  hintStyle: TextStyle(
+                    color: context.colors.text3,
                     fontSize: _fontSize,
                     height: _lineHeight,
                   ),
-                  contextMenuBuilder: _contextMenu,
-                  decoration: InputDecoration(
-                    hintText: burn ? '输入消息（阅后即焚）' : '输入消息',
-                    hintStyle: const TextStyle(
-                      color: AppTheme.text2,
-                      fontSize: _fontSize,
-                      height: _lineHeight,
-                    ),
-                    isDense: true,
-                    filled: false,
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    contentPadding: const EdgeInsets.fromLTRB(14, 8.5, 8, 8.5),
-                  ),
+                  isDense: true,
+                  filled: false,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: const EdgeInsets.fromLTRB(8, 3.5, 8, 3.5),
                 ),
               ),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.all(5),
-            child: SquareIconButton(
-              tooltip: '发送',
-              icon: Icons.arrow_upward,
-              size: 28,
-              iconSize: 16,
-              background: AppTheme.accent,
-              foreground: AppTheme.onAccent,
-              onPressed: onSubmit,
-            ),
-          ),
-        ],
-      ),
+        ),
+        RoundIconButton(
+          tooltip: '发送',
+          icon: Icons.arrow_upward,
+          onPressed: onSubmit,
+        ),
+      ],
     );
   }
 
@@ -299,11 +291,11 @@ class _AttachmentTrayState extends State<AttachmentTray> {
       mainAxisSize: MainAxisSize.min,
       children: [
         if (widget.disabled)
-          const Padding(
-            padding: EdgeInsets.only(bottom: 6),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
             child: Text(
               '阅后即焚开着时不能发文件，关掉后可以接着发。',
-              style: TextStyle(color: AppTheme.amber, fontSize: 12),
+              style: TextStyle(color: context.colors.amber, fontSize: 12),
             ),
           ),
         ConstrainedBox(
@@ -350,7 +342,7 @@ class _AttachmentTile extends StatelessWidget {
     const size = AttachmentTray.tileHeight;
     final Widget body = item.isImage
         ? _thumb(context)
-        : SizedBox(width: 220, child: _card(trailing: 30));
+        : SizedBox(width: 220, child: _card(context, trailing: 30));
     return Tooltip(
       message: '${item.name}（${formatFileSize(item.size)}）',
       waitDuration: const Duration(milliseconds: 800),
@@ -360,16 +352,15 @@ class _AttachmentTile extends StatelessWidget {
           children: [
             body,
             Positioned(
-              right: 2,
-              top: 2,
-              child: SquareIconButton(
+              right: 1,
+              top: 1,
+              child: RoundIconButton(
                 tooltip: '去掉 ${item.name}',
                 icon: Icons.close,
-                size: 28,
-                iconSize: 14,
-                background: AppTheme.panel,
-                foreground: AppTheme.text,
-                borderColor: AppTheme.border,
+                size: 22,
+                iconSize: 13,
+                background: context.colors.border,
+                foreground: context.colors.text,
                 onPressed: onRemove,
               ),
             ),
@@ -386,13 +377,9 @@ class _AttachmentTile extends StatelessWidget {
       width: size * 1.25,
       height: size,
       clipBehavior: Clip.antiAlias,
-      foregroundDecoration: BoxDecoration(
-        borderRadius: AppTheme.corners,
-        border: Border.all(color: AppTheme.border),
-      ),
-      decoration: const BoxDecoration(
-        color: AppTheme.field,
-        borderRadius: AppTheme.corners,
+      decoration: BoxDecoration(
+        color: context.colors.raised,
+        borderRadius: AppTheme.cardCorners,
       ),
       child: Image(
         image: ResizeImage(
@@ -403,27 +390,26 @@ class _AttachmentTile extends StatelessWidget {
         ),
         fit: BoxFit.cover,
         semanticLabel: item.name,
-        errorBuilder: (context, error, stack) => const Center(
-          child: Icon(Icons.broken_image_outlined, color: AppTheme.text2),
+        errorBuilder: (context, error, stack) => Center(
+          child: Icon(Icons.broken_image_outlined, color: context.colors.text2),
         ),
       ),
     );
   }
 
-  Widget _card({required double trailing}) {
+  Widget _card(BuildContext context, {required double trailing}) {
     return Container(
       padding: EdgeInsets.only(left: 12, right: trailing + 6),
       decoration: BoxDecoration(
-        color: AppTheme.field,
-        borderRadius: AppTheme.corners,
-        border: Border.all(color: AppTheme.border),
+        color: context.colors.raised,
+        borderRadius: AppTheme.cardCorners,
       ),
       child: Row(
         children: [
-          const Icon(
+          Icon(
             Icons.insert_drive_file_outlined,
             size: 20,
-            color: AppTheme.text2,
+            color: context.colors.text2,
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -435,13 +421,13 @@ class _AttachmentTile extends StatelessWidget {
                   item.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: AppTheme.text, fontSize: 13),
+                  style: TextStyle(color: context.colors.text, fontSize: 13),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   formatFileSize(item.size),
-                  style: const TextStyle(
-                    color: AppTheme.text2,
+                  style: TextStyle(
+                    color: context.colors.text2,
                     fontSize: 12,
                     fontFeatures: AppTheme.tabularFigures,
                   ),

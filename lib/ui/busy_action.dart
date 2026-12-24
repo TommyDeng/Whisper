@@ -148,6 +148,7 @@ class BusyAction extends StatefulWidget {
     required this.builder,
     this.controller,
     this.system = false,
+    this.tag,
   });
 
   /// 点了做什么；为 null 时按钮不可点。
@@ -166,6 +167,9 @@ class BusyAction extends StatefulWidget {
 
   /// 见 [BusyController.run]。
   final bool system;
+
+  /// 几个按钮共用一个 [controller] 时，只有做这个操作时才画成进行中。
+  final Object? tag;
 
   @override
   State<BusyAction> createState() => _BusyActionState();
@@ -186,14 +190,15 @@ class _BusyActionState extends State<BusyAction> {
   Widget build(BuildContext context) {
     final run = widget.onRun;
     final busy = _busy;
+    final tag = widget.tag;
     return ListenableBuilder(
       listenable: busy,
       builder: (context, _) => widget.builder(
         context,
         run == null
             ? null
-            : () => unawaited(busy.run(run, system: widget.system)),
-        busy.showing,
+            : () => unawaited(busy.run(run, system: widget.system, tag: tag)),
+        tag == null ? busy.showing : busy.showingFor(tag),
       ),
     );
   }
@@ -254,7 +259,7 @@ class BusyIconButton extends StatelessWidget {
     this.busyTag,
     this.size = 36,
     this.iconSize = 20,
-    this.color = AppTheme.text2,
+    this.color,
   });
 
   final IconData icon;
@@ -263,37 +268,26 @@ class BusyIconButton extends StatelessWidget {
   final BusyController? controller;
   final bool system;
 
-  /// 几个按钮共用一个 [controller] 时，只有做这个操作时才转圈。
+  /// 见 [BusyAction.tag]。
   final Object? busyTag;
   final double size;
   final double iconSize;
-  final Color color;
+
+  /// 不给就是普通图标色。
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
-    final tag = busyTag;
-    final shared = controller;
-    if (tag != null && shared != null) {
-      final run = onRun;
-      return ListenableBuilder(
-        listenable: shared,
-        builder: (context, _) => _button(
-          run == null
-              ? null
-              : () => unawaited(shared.run(run, system: system, tag: tag)),
-          shared.showingFor(tag),
-        ),
-      );
-    }
     return BusyAction(
       onRun: onRun,
       controller: controller,
       system: system,
-      builder: (context, onPressed, busy) => _button(onPressed, busy),
+      tag: busyTag,
+      builder: (context, onPressed, busy) => _button(context, onPressed, busy),
     );
   }
 
-  Widget _button(VoidCallback? onPressed, bool busy) {
+  Widget _button(BuildContext context, VoidCallback? onPressed, bool busy) {
     return Stack(
       alignment: Alignment.center,
       children: [
@@ -307,7 +301,12 @@ class BusyIconButton extends StatelessWidget {
           onPressed: onPressed,
         ),
         if (busy)
-          IgnorePointer(child: BusySpinner(size: iconSize - 4, color: color)),
+          IgnorePointer(
+            child: BusySpinner(
+              size: iconSize - 4,
+              color: color ?? context.colors.text2,
+            ),
+          ),
       ],
     );
   }

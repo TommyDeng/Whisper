@@ -64,6 +64,25 @@ class _Session {
   final List<StreamSubscription<void>> subscriptions = [];
 }
 
+/// 把 [unsaved] 里 [messages] 还没有的（按 ID 认）插进去，返回新的列表。
+///
+/// 放在存好之后会在的位置，免得气泡跳一下。
+List<ChatMessage> mergeUnsaved(
+  List<ChatMessage> messages,
+  Iterable<ChatMessage> unsaved,
+) {
+  final result = [...messages];
+  final known = {for (final message in messages) message.id};
+  for (final message in unsaved) {
+    if (!known.add(message.id)) continue;
+    final later = result.indexWhere(
+      (other) => other.timestamp > message.timestamp,
+    );
+    result.insert(later < 0 ? result.length : later, message);
+  }
+  return result;
+}
+
 class MessagingService {
   MessagingService({
     required this.baseUri,
@@ -451,17 +470,7 @@ class MessagingService {
         ),
       );
     }
-    if (unsaved.isEmpty) return result;
-    final saved = {for (final message in stored) message.msgId};
-    for (final message in unsaved) {
-      if (saved.contains(message.id)) continue;
-      // 放在存好之后会在的位置，免得气泡跳一下
-      final later = result.indexWhere(
-        (other) => other.timestamp > message.timestamp,
-      );
-      result.insert(later < 0 ? result.length : later, message);
-    }
-    return result;
+    return mergeUnsaved(result, unsaved);
   }
 
   /// 把这个会话里收到的、还没读的消息标为已读（聊天界面显示它们时调用）。
