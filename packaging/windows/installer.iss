@@ -50,3 +50,19 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+// 1.0.14 及更早版本自动更新时，用 update.bat 启动本安装器，装完再打开应用。那个脚本里的
+// 中文路径会被读成乱码，弹出“找不到文件”。这里把脚本删掉（cmd 读不到后面的行就停了），
+// 改由安装器打开应用。新版本的脚本叫 install.bat，自己会打开，不走这里。
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Source: String;
+  ResultCode: Integer;
+begin
+  if (CurStep <> ssDone) or not WizardSilent then
+    Exit;
+  Source := ExpandConstant('{src}');
+  if (Pos('whisper-update-', ExtractFileName(Source)) = 1) and DeleteFile(Source + '\update.bat') then
+    ExecAsOriginalUser(ExpandConstant('{app}\{#MyAppExeName}'), '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+end;
