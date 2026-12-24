@@ -1,4 +1,4 @@
-# 交接说明（2026-11-15，1.0.10）
+# 交接说明（2026-12-24，1.1.0）
 
 给接手的 Agent。先读根目录的 `CLAUDE.md`（工作方式和检查命令），再读这份。
 
@@ -47,6 +47,16 @@
 - 开机自启动带 `--hidden`：两个 runner 看到它就不在第一帧显示窗口，只留托盘。Linux 用最小工程实测过（Dart 照常启动、`isVisible` 为 false、之后 `show()` 正常）。启动时会把旧版本写的启动项重写一遍（`refreshAutostart`）。
 - 自动更新（`lib/update/`）：启动 30 秒后、之后每天一次，以及「关于」打开时，请求 `releases/latest` 的跳转地址得到最新版本号；有新版本时显示「更新客户端」。下载前先用内置的发布公钥（`kReleasePublicKey`）校验 `SHA256SUMS.asc`，再核对安装包哈希，任何一步不过都不安装。Windows 安装器版：脱离进程的批处理静默跑安装器再启动；deb：`pkexec apt-get install`；AppImage：替换 `$APPIMAGE`；便携包只给下载链接。对真实的 v1.0.5 Release 跑通过“查版本、下载、验签、验哈希”，安装和重启这一步没有实测。**换发布密钥或改安装包文件名时要同步改 `lib/update/`**，否则老客户端会拒绝更新。
 
+1.1.0（`1.1.0+19`，2026-12-24，PR #59–#62）：界面和操作的一轮大改，要求和验收见 `docs/ux-round-2026-12.md`。没有改数据库结构、消息和信令格式，也没有改 `worker/`。
+
+- 聊天和文件（#59）：拖进来、粘贴、选的文件先放在输入框上方，按回车再发；输入框能写多行；图片铺满窗口查看。
+- 通话和底层（#60）：按钮点了马上有反应；睡眠醒来或网络恢复后 3 秒内重连；Windows 上自动换成普通权限运行（管理员权限下拖不进文件），并记住窗口的位置和大小。
+- 外观（#61、#62）：石墨蓝深色和浅色两套配色，默认深色，在“关于”里切换；新的海螺图标。
+- 试用反馈（#62）：聊天里显示时间；看图有左右箭头，看图时最大化或全屏不带动聊天窗口；托盘菜单点别处会收起；更新后快捷方式换成新图标。
+- 所有者在 Windows 上试过 #62 的安装包，#62 的各项都正常。Linux 只有 CI 编译和自动测试，没有在真实窗口里试过；电脑睡过零点、夏令时切换那天的时间写法也没有实际验证。
+
+1.0.11–1.0.16 没有写进这里，改动见各版本的 GitHub Release 和对应的 PR。
+
 1.0.10（`1.0.10+12`，2026-11-15，PR #47）：
 
 - 文件可以从文件管理器拖进聊天窗口发送（`lib/ui/file_drop.dart`，`super_drag_and_drop`）；多个文件按顺序发，文件夹跳过，阅后即焚时不发。`flutter test` 下不挂拖放区域。没有手动验证过拖放。
@@ -73,7 +83,7 @@
 
 里程碑 5 的打包与发布流程已在 `main`。打 `v*` 标签即可由 GitHub Actions 构建 Linux（deb / AppImage / tar.gz）和 Windows（未签名安装器 + 便携 zip），生成 `SHA256SUMS` 和 `SHA256SUMS.asc` 并创建 GitHub Release。步骤见 `docs/release.md`。不要由 Agent 打 tag 或创建 Release。
 
-检查基线（2026-11-13）：`flutter analyze --no-fatal-infos lib test` 13 条 info；`flutter test` 466 个全过。`worker/` 若未改则不必重跑。
+检查基线（2026-12-24）：`flutter analyze --no-fatal-infos lib test` 通过；`flutter test` 在 CI（Linux）上 797 个全过，在 Windows 上有 3 个已知失败（Linux 自启动目录、FileReceiver 续传、AppImage 替换），以 CI 为准。`worker/` 若未改则不必重跑。
 
 ## 之后的事
 
