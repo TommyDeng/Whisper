@@ -125,8 +125,8 @@ class _AboutDialogState extends State<_AboutDialog> {
         children: [
           Text(
             '版本 $_versionText',
-            style: const TextStyle(
-              color: AppTheme.text,
+            style: TextStyle(
+              color: context.colors.text,
               fontSize: 14,
               fontFeatures: AppTheme.tabularFigures,
             ),
@@ -152,17 +152,23 @@ class _AboutDialogState extends State<_AboutDialog> {
             const SizedBox(height: 8),
             Row(
               children: [
-                const Expanded(
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
                         '错误日志',
-                        style: TextStyle(color: AppTheme.text, fontSize: 14),
+                        style: TextStyle(
+                          color: context.colors.text,
+                          fontSize: 14,
+                        ),
                       ),
                       Text(
                         '只在本机，不含聊天内容',
-                        style: TextStyle(color: AppTheme.text2, fontSize: 12),
+                        style: TextStyle(
+                          color: context.colors.text2,
+                          fontSize: 12,
+                        ),
                       ),
                     ],
                   ),
@@ -182,9 +188,9 @@ class _AboutDialogState extends State<_AboutDialog> {
           const SizedBox(height: 16),
           const Divider(),
           const SizedBox(height: 16),
-          const Text(
+          Text(
             '客户端下载',
-            style: TextStyle(color: AppTheme.text2, fontSize: 12),
+            style: TextStyle(color: context.colors.text2, fontSize: 12),
           ),
           const SizedBox(height: 4),
           Row(
@@ -236,14 +242,14 @@ class _DownloadLink extends StatelessWidget {
           child: Text(
             kClientDownloadUrl,
             style: TextStyle(
-              color: AppTheme.accent,
+              color: context.colors.link,
               fontSize: 13,
               decoration:
                   states.contains(WidgetState.hovered) ||
                       states.contains(WidgetState.focused)
                   ? TextDecoration.underline
                   : null,
-              decorationColor: AppTheme.accent,
+              decorationColor: context.colors.link,
             ),
           ),
         ),
@@ -373,15 +379,15 @@ class _UpdateSectionState extends State<UpdateSection> {
 
   @override
   Widget build(BuildContext context) {
-    const hint = TextStyle(color: AppTheme.text2, fontSize: 12);
+    final hint = TextStyle(color: context.colors.text2, fontSize: 12);
     final Widget child;
     switch (_phase) {
       case _UpdatePhase.checking:
-        child = const Text('正在检查更新…', style: hint);
+        child = Text('正在检查更新…', style: hint);
       case _UpdatePhase.unknown:
-        child = const Text('没能检查更新', style: hint);
+        child = Text('没能检查更新', style: hint);
       case _UpdatePhase.upToDate:
-        child = const Text('已是最新版本', style: hint);
+        child = Text('已是最新版本', style: hint);
       case _UpdatePhase.working:
       case _UpdatePhase.done:
         child = Text(_status ?? '', style: hint);
@@ -394,7 +400,7 @@ class _UpdateSectionState extends State<UpdateSection> {
                 Expanded(
                   child: Text(
                     '有新版本 $_latest',
-                    style: const TextStyle(color: AppTheme.amber, fontSize: 13),
+                    style: TextStyle(color: context.colors.amber, fontSize: 13),
                   ),
                 ),
                 FilledButton(
@@ -403,11 +409,11 @@ class _UpdateSectionState extends State<UpdateSection> {
                 ),
               ],
             ),
-            if (_manual) const Text('这份客户端不是用安装包装的，需要手动下载新版本。', style: hint),
+            if (_manual) Text('这份客户端不是用安装包装的，需要手动下载新版本。', style: hint),
             if (_error != null)
               Text(
                 _error!,
-                style: const TextStyle(color: AppTheme.alertText, fontSize: 12),
+                style: TextStyle(color: context.colors.alertText, fontSize: 12),
               ),
           ],
         );
@@ -493,15 +499,15 @@ class _AutostartSwitchState extends State<AutostartSwitch> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
+                Text(
                   '开机自动启动',
-                  style: TextStyle(color: AppTheme.text, fontSize: 14),
+                  style: TextStyle(color: context.colors.text, fontSize: 14),
                 ),
                 if (_error != null)
                   Text(
                     _error!,
-                    style: const TextStyle(
-                      color: AppTheme.alertText,
+                    style: TextStyle(
+                      color: context.colors.alertText,
                       fontSize: 12,
                     ),
                   ),
@@ -511,9 +517,9 @@ class _AutostartSwitchState extends State<AutostartSwitch> {
           ListenableBuilder(
             listenable: _busy,
             builder: (context, _) => _busy.showing
-                ? const Padding(
-                    padding: EdgeInsets.only(right: 8),
-                    child: BusySpinner(size: 14, color: AppTheme.text2),
+                ? Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: BusySpinner(size: 14, color: context.colors.text2),
                   )
                 : const SizedBox.shrink(),
           ),

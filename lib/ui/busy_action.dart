@@ -259,7 +259,7 @@ class BusyIconButton extends StatelessWidget {
     this.busyTag,
     this.size = 36,
     this.iconSize = 20,
-    this.color = AppTheme.text2,
+    this.color,
   });
 
   final IconData icon;
@@ -272,7 +272,9 @@ class BusyIconButton extends StatelessWidget {
   final Object? busyTag;
   final double size;
   final double iconSize;
-  final Color color;
+
+  /// 不给就是普通图标色。
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
@@ -281,11 +283,11 @@ class BusyIconButton extends StatelessWidget {
       controller: controller,
       system: system,
       tag: busyTag,
-      builder: (context, onPressed, busy) => _button(onPressed, busy),
+      builder: (context, onPressed, busy) => _button(context, onPressed, busy),
     );
   }
 
-  Widget _button(VoidCallback? onPressed, bool busy) {
+  Widget _button(BuildContext context, VoidCallback? onPressed, bool busy) {
     return Stack(
       alignment: Alignment.center,
       children: [
@@ -300,7 +302,10 @@ class BusyIconButton extends StatelessWidget {
         ),
         if (busy)
           IgnorePointer(
-            child: BusySpinner(size: iconSize - 4, color: color),
+            child: BusySpinner(
+              size: iconSize - 4,
+              color: color ?? context.colors.text2,
+            ),
           ),
       ],
     );

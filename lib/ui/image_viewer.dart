@@ -181,16 +181,20 @@ Future<void> showImageViewer(
     barrierColor: Colors.transparent,
     transitionDuration: const Duration(milliseconds: 220),
     transitionBuilder: (context, animation, _, child) => child,
-    pageBuilder: (context, animation, _) => ImageViewer(
-      images: images,
-      initial: initial,
-      busyOf: busyOf,
-      onCopy: onCopy,
-      onSave: onSave,
-      origin: local,
-      token: token,
-      window: window,
-      animation: animation,
+    // 看图时周围始终是暗的，不跟着系统切换
+    pageBuilder: (context, animation, _) => Theme(
+      data: AppTheme.dark,
+      child: ImageViewer(
+        images: images,
+        initial: initial,
+        busyOf: busyOf,
+        onCopy: onCopy,
+        onSave: onSave,
+        origin: local,
+        token: token,
+        window: window,
+        animation: animation,
+      ),
     ),
   );
   unawaited(navigator.push(route));
@@ -601,7 +605,10 @@ class _ImageViewerState extends State<ImageViewer>
     return Stack(
       fit: StackFit.expand,
       children: [
-        Opacity(opacity: t, child: const ColoredBox(color: AppTheme.bg)),
+        Opacity(
+          opacity: t,
+          child: ColoredBox(color: context.colors.bg),
+        ),
         Listener(
           onPointerDown: (event) => _downAt = event.timeStamp,
           onPointerSignal: _onScroll,
@@ -639,8 +646,8 @@ class _ImageViewerState extends State<ImageViewer>
 
   Widget _buildImage(BuildContext context, double t) {
     if (_failed) {
-      return const Center(
-        child: Text('无法打开这张图片', style: TextStyle(color: AppTheme.text2)),
+      return Center(
+        child: Text('无法打开这张图片', style: TextStyle(color: context.colors.text2)),
       );
     }
     final g = _geometry;
@@ -675,10 +682,10 @@ class _ImageViewerState extends State<ImageViewer>
                       // 清晰的解码好之前一直画缩略图，同一帧里换过去
                       frameBuilder: (context, child, frame, _) =>
                           frame == null ? thumb : child,
-                      errorBuilder: (context, error, stack) => const Center(
+                      errorBuilder: (context, error, stack) => Center(
                         child: Text(
                           '无法打开这张图片',
-                          style: TextStyle(color: AppTheme.text2),
+                          style: TextStyle(color: context.colors.text2),
                         ),
                       ),
                     ),
@@ -714,8 +721,8 @@ class _ImageViewerState extends State<ImageViewer>
         ? ''
         : '${((_scale ?? g.fit) / g.actual * 100).round()}%';
     final busy = widget.busyOf(image);
-    const info = TextStyle(
-      color: AppTheme.text2,
+    final info = TextStyle(
+      color: context.colors.text2,
       fontSize: 12.5,
       fontFeatures: AppTheme.tabularFigures,
     );
@@ -731,14 +738,17 @@ class _ImageViewerState extends State<ImageViewer>
           child: Container(
             height: 48,
             padding: const EdgeInsets.only(left: 16, right: 8),
-            color: AppTheme.scrim,
+            color: context.colors.overlay,
             child: Row(
               children: [
                 Expanded(
                   child: Text(
                     image.name,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: AppTheme.text, fontSize: 13.5),
+                    style: TextStyle(
+                      color: context.colors.text,
+                      fontSize: 13.5,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 16),

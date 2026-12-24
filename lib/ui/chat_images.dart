@@ -158,15 +158,15 @@ class _ChatImageThumbState extends State<ChatImageThumb> {
                   ),
                   fit: BoxFit.contain,
                   errorBuilder: (context, error, stack) => Container(
-                    color: AppTheme.raised,
+                    color: context.colors.raised,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 8,
                     ),
                     child: Text(
                       '无法显示图片：${widget.name}',
-                      style: const TextStyle(
-                        color: AppTheme.text,
+                      style: TextStyle(
+                        color: context.colors.text,
                         fontSize: 14,
                       ),
                     ),
@@ -176,11 +176,11 @@ class _ChatImageThumbState extends State<ChatImageThumb> {
               if (widget.busy)
                 Container(
                   padding: const EdgeInsets.all(8),
-                  decoration: const BoxDecoration(
-                    color: AppTheme.scrim,
+                  decoration: BoxDecoration(
+                    color: context.colors.overlay,
                     shape: BoxShape.circle,
                   ),
-                  child: const BusySpinner(size: 18, color: AppTheme.text),
+                  child: BusySpinner(size: 18, color: context.colors.text),
                 ),
             ],
           ),

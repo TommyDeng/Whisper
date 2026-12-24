@@ -47,7 +47,7 @@ class ChatComposer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final line = _fontSize * _lineHeight;
+    const line = _fontSize * _lineHeight;
     final lines = (maxHeight * 0.55 / line).floor().clamp(2, maxLines);
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
@@ -57,10 +57,12 @@ class ChatComposer extends StatelessWidget {
           duration: Motion.fast,
           padding: const EdgeInsets.all(_inset),
           decoration: BoxDecoration(
-            color: AppTheme.field,
+            color: context.colors.field,
             borderRadius: AppTheme.composerCorners,
             border: Border.all(
-              color: focusNode.hasFocus ? AppTheme.text3 : AppTheme.border,
+              color: focusNode.hasFocus
+                  ? context.colors.focusLine
+                  : context.colors.border,
             ),
           ),
           child: child,
@@ -86,7 +88,7 @@ class ChatComposer extends StatelessWidget {
                       ),
                     ),
             ),
-            _buildField(lines),
+            _buildField(context, lines),
           ],
         ),
       ),
@@ -96,7 +98,7 @@ class ChatComposer extends StatelessWidget {
   /// 按钮离输入框边 5，加上 1 的描边正好是 6：20 的圆角里套一个直径 28 的圆。
   static const double _inset = 5;
 
-  Widget _buildField(int lines) {
+  Widget _buildField(BuildContext context, int lines) {
     return Row(
       // 按钮贴着最后一行
       crossAxisAlignment: CrossAxisAlignment.end,
@@ -133,16 +135,16 @@ class ChatComposer extends StatelessWidget {
                 maxLines: lines,
                 keyboardType: TextInputType.multiline,
                 textInputAction: TextInputAction.newline,
-                style: const TextStyle(
-                  color: AppTheme.text,
+                style: TextStyle(
+                  color: context.colors.text,
                   fontSize: _fontSize,
                   height: _lineHeight,
                 ),
                 contextMenuBuilder: _contextMenu,
                 decoration: InputDecoration(
                   hintText: burn ? '输入消息（阅后即焚）' : '输入消息',
-                  hintStyle: const TextStyle(
-                    color: AppTheme.text3,
+                  hintStyle: TextStyle(
+                    color: context.colors.text3,
                     fontSize: _fontSize,
                     height: _lineHeight,
                   ),
@@ -289,11 +291,11 @@ class _AttachmentTrayState extends State<AttachmentTray> {
       mainAxisSize: MainAxisSize.min,
       children: [
         if (widget.disabled)
-          const Padding(
-            padding: EdgeInsets.only(bottom: 6),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
             child: Text(
               '阅后即焚开着时不能发文件，关掉后可以接着发。',
-              style: TextStyle(color: AppTheme.amber, fontSize: 12),
+              style: TextStyle(color: context.colors.amber, fontSize: 12),
             ),
           ),
         ConstrainedBox(
@@ -340,7 +342,7 @@ class _AttachmentTile extends StatelessWidget {
     const size = AttachmentTray.tileHeight;
     final Widget body = item.isImage
         ? _thumb(context)
-        : SizedBox(width: 220, child: _card(trailing: 30));
+        : SizedBox(width: 220, child: _card(context, trailing: 30));
     return Tooltip(
       message: '${item.name}（${formatFileSize(item.size)}）',
       waitDuration: const Duration(milliseconds: 800),
@@ -357,8 +359,8 @@ class _AttachmentTile extends StatelessWidget {
                 icon: Icons.close,
                 size: 22,
                 iconSize: 13,
-                background: AppTheme.border,
-                foreground: AppTheme.text,
+                background: context.colors.border,
+                foreground: context.colors.text,
                 onPressed: onRemove,
               ),
             ),
@@ -375,8 +377,8 @@ class _AttachmentTile extends StatelessWidget {
       width: size * 1.25,
       height: size,
       clipBehavior: Clip.antiAlias,
-      decoration: const BoxDecoration(
-        color: AppTheme.raised,
+      decoration: BoxDecoration(
+        color: context.colors.raised,
         borderRadius: AppTheme.cardCorners,
       ),
       child: Image(
@@ -388,26 +390,26 @@ class _AttachmentTile extends StatelessWidget {
         ),
         fit: BoxFit.cover,
         semanticLabel: item.name,
-        errorBuilder: (context, error, stack) => const Center(
-          child: Icon(Icons.broken_image_outlined, color: AppTheme.text2),
+        errorBuilder: (context, error, stack) => Center(
+          child: Icon(Icons.broken_image_outlined, color: context.colors.text2),
         ),
       ),
     );
   }
 
-  Widget _card({required double trailing}) {
+  Widget _card(BuildContext context, {required double trailing}) {
     return Container(
       padding: EdgeInsets.only(left: 12, right: trailing + 6),
-      decoration: const BoxDecoration(
-        color: AppTheme.raised,
+      decoration: BoxDecoration(
+        color: context.colors.raised,
         borderRadius: AppTheme.cardCorners,
       ),
       child: Row(
         children: [
-          const Icon(
+          Icon(
             Icons.insert_drive_file_outlined,
             size: 20,
-            color: AppTheme.text2,
+            color: context.colors.text2,
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -419,13 +421,13 @@ class _AttachmentTile extends StatelessWidget {
                   item.name,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(color: AppTheme.text, fontSize: 13),
+                  style: TextStyle(color: context.colors.text, fontSize: 13),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   formatFileSize(item.size),
-                  style: const TextStyle(
-                    color: AppTheme.text2,
+                  style: TextStyle(
+                    color: context.colors.text2,
                     fontSize: 12,
                     fontFeatures: AppTheme.tabularFigures,
                   ),

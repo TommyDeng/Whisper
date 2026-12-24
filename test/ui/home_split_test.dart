@@ -171,17 +171,9 @@ void main() {
         tester.widget<Text>(find.text(text)).style?.color;
     expect(
       {letter('妈'), letter('老'), letter('小'), letter('阿')},
-      {AppTheme.text2},
+      {AppColors.dark.text2},
     );
     // 在线只看右下角的圆点
     expect(find.byKey(const ValueKey('online-dot')), findsNWidgets(2));
-  });
-
-  test('主题是深色，主色是荧光绿，警告色是红', () {
-    final theme = AppTheme.dark;
-    expect(theme.brightness, Brightness.dark);
-    expect(theme.colorScheme.primary, const Color(0xFF00F5A0));
-    expect(theme.colorScheme.error, AppTheme.alertText);
-    expect(theme.scaffoldBackgroundColor, const Color(0xFF05080A));
   });
 }

@@ -19,7 +19,11 @@ class WhisperApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: '耳语 Whisper',
-      theme: AppTheme.dark,
+      // 跟着系统切换深浅，直接换、不渐变。
+      theme: AppTheme.light,
+      darkTheme: AppTheme.dark,
+      themeMode: ThemeMode.system,
+      themeAnimationStyle: AnimationStyle.noAnimation,
       // 界面只有中文。系统控件自带的文字（右键菜单、关闭提示）也用中文。
       locale: const Locale('zh', 'CN'),
       supportedLocales: const [Locale('zh', 'CN')],

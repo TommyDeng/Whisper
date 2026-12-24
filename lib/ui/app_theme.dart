@@ -1,7 +1,6 @@
 /// 耳语 Whisper - 主题
 ///
-/// 深绿底、荧光绿主色、柔和的圆角。全应用只有这一套，不分浅色深色。
-/// 颜色各管一件事：绿＝最该点的和在线，黄＝需要留意，红＝警告和危险。
+/// 深色（石墨蓝）和浅色两套颜色，跟着系统切换；圆角柔和，主色蓝只用在重点处。
 /// 设计说明见 docs/ux-round-2026-12.md 第 6 节。
 library;
 
@@ -11,78 +10,304 @@ import 'motion.dart';
 
 export 'motion.dart';
 
-/// 应用主题：所有颜色都在这里，别的文件不写颜色字面值。
-class AppTheme {
+/// 一套颜色。深色叫石墨蓝，另一套是浅色，跟着系统切换；界面里用 `context.colors` 取。
+///
+/// 颜色各管一件事：蓝＝最该点的，绿＝在线，黄＝需要留意，红＝警告和危险。
+/// 不要把取到的颜色存进字段或静态变量，系统切换深浅后它就是旧的了。
+@immutable
+class AppColors extends ThemeExtension<AppColors> {
+  const AppColors._({
+    required this.brightness,
+    required this.bg,
+    required this.panel,
+    required this.field,
+    required this.raised,
+    required this.popup,
+    required this.avatar,
+    required this.hover,
+    required this.border,
+    required this.divider,
+    required this.focusLine,
+    required this.accent,
+    required this.onAccent,
+    required this.accentSoft,
+    required this.link,
+    required this.selection,
+    required this.online,
+    required this.sentBg,
+    required this.sentText,
+    required this.sentText2,
+    required this.sentTile,
+    required this.sentLine,
+    required this.sentSelection,
+    required this.alert,
+    required this.onAlert,
+    required this.alertSoft,
+    required this.alertText,
+    required this.amber,
+    required this.text,
+    required this.textBright,
+    required this.text2,
+    required this.text3,
+    required this.hoverTint,
+    required this.pressTint,
+    required this.scrim,
+    required this.overlay,
+    required this.shadow,
+  });
+
+  final Brightness brightness;
+
   /// 聊天区和空状态的背景。
-  static const Color bg = Color(0xFF05080A);
+  final Color bg;
 
   /// 边栏、标题栏、通话条、对话框。
-  static const Color panel = Color(0xFF0A0F11);
+  final Color panel;
 
-  /// 输入框、邀请码和安全码的底。
-  static const Color field = Color(0xFF10181A);
+  /// 输入框、邀请码、安全码的底；收到的文件卡里的图标块。
+  final Color field;
 
-  /// 收到的气泡、文件卡、菜单、提示、头像。
-  static const Color raised = Color(0xFF1A2527);
+  /// 收到的气泡、文件卡、传输条、附件卡；不能点的实心按钮。
+  final Color raised;
 
-  /// 1px 描边，只用在输入框、对话框、菜单、次要按钮。
-  static const Color border = Color(0xFF2A3A36);
+  /// 浮层：菜单、短提示、悬停说明，都描边。
+  final Color popup;
 
-  /// 栏与栏之间、标题栏下方的线，进度条的底。
-  static const Color divider = Color(0xFF182220);
+  /// 头像底。
+  final Color avatar;
 
-  /// 主色。只用在每个界面的主按钮、在线小圆点、打开的开关、进度条、链接、
-  /// 键盘焦点框和光标。
-  static const Color accent = Color(0xFF00F5A0);
+  /// 鼠标悬停在联系人行上时的底色。
+  final Color hover;
 
-  /// 主色的暗底：选中行、配对请求横幅。
-  static const Color accentSoft = Color(0xFF0B2A22);
+  /// 1px 描边，只用在输入框、对话框、菜单、次要按钮；关着的开关。
+  final Color border;
 
-  /// 主色底上的字和图标。
-  static const Color onAccent = Color(0xFF04110D);
+  /// 栏与栏之间、标题栏下方的线。
+  final Color divider;
 
-  /// 自己发的气泡。
-  static const Color sentBg = Color(0xFF0B3226);
-  static const Color sentText = Color(0xFFE3FBF1);
+  /// 聊天输入框聚焦时的描边。它几乎一直有焦点，不用主色。
+  final Color focusLine;
+
+  /// 主色，只用在底上：主按钮、发送、打开的开关。
+  final Color accent;
+
+  /// 主色底上的字和图标，开关的圆钮。
+  final Color onAccent;
+
+  /// 主色的淡底：选中行、配对请求横幅。
+  final Color accentSoft;
+
+  /// 主色用在字和细线上的版本：链接、进度条、键盘焦点框、光标、普通输入框聚焦的描边。
+  final Color link;
+
+  /// 选中文字的底。
+  final Color selection;
+
+  /// 在线圆点。
+  final Color online;
+
+  /// 自己发的气泡。里面只用 [sentText] 和 [sentText2]，不用红字、黄字和普通文字色。
+  final Color sentBg;
+
+  /// 自己气泡里的正文、链接、图标、按钮字。
+  final Color sentText;
+
+  /// 自己气泡里的小字。
+  final Color sentText2;
+
+  /// 自己气泡里文件卡的图标块。
+  final Color sentTile;
+
+  /// 自己气泡里按钮的描边。
+  final Color sentLine;
+
+  /// 自己气泡里选中文字的底。
+  final Color sentSelection;
 
   /// 警告和危险的底：未读数、挂断、不可恢复操作的确认键。
-  static const Color alert = Color(0xFFFF3B3B);
-  static const Color alertSoft = Color(0xFF2A0C0C);
-  static const Color onAlert = Color(0xFF140303);
+  final Color alert;
 
-  /// 红字和红图标，比红底亮一点，暗底上才看得清。
-  static const Color alertText = Color(0xFFFF5A52);
+  /// 红底上的字。
+  final Color onAlert;
+
+  /// 失败的传输条、出错提示的底。
+  final Color alertSoft;
+
+  /// 红字和红图标。
+  final Color alertText;
 
   /// 需要留意但不是错误：未验证、重连中、有新版本。
-  static const Color amber = Color(0xFFFFD23F);
+  final Color amber;
 
   /// 正文。
-  static const Color text = Color(0xFFE2F1EB);
+  final Color text;
 
-  /// 选中行里的名字，比正文再亮一点。
-  static const Color textBright = Color(0xFFEFFFF8);
+  /// 选中行里的名字，比正文再清楚一点。
+  final Color textBright;
 
   /// 副标题、说明、普通图标。
-  static const Color text2 = Color(0xFF8FB3A7);
+  final Color text2;
 
-  /// 占位字、发送状态、不能点的按钮。不用在自己发的气泡上。
-  static const Color text3 = Color(0xFF6F9488);
+  /// 占位字、发送状态、不能点的字。不用在自己发的气泡上。
+  final Color text3;
 
-  /// 鼠标悬停在可点的行上时的底色。
-  static const Color hover = Color(0xFF121A1C);
+  /// 铺在任何底色上的悬停。
+  final Color hoverTint;
 
-  /// 铺在任何底色上的悬停、按下。
-  static const Color hoverTint = Color(0x12FFFFFF);
-  static const Color pressTint = Color(0x1FFFFFFF);
+  /// 铺在任何底色上的按下。
+  final Color pressTint;
 
-  /// 对话框后面的遮罩、大图查看的工具栏。
-  static const Color scrim = Color(0xCC05080A);
+  /// 对话框后面的遮罩。
+  final Color scrim;
+
+  /// 拖放提示的底、图片上“进行中”的底、看大图的工具栏。
+  final Color overlay;
+
+  /// 对话框和菜单的投影颜色。
+  final Color shadow;
+
+  /// 石墨蓝。
+  static const AppColors dark = AppColors._(
+    brightness: Brightness.dark,
+    bg: Color(0xFF17181B),
+    panel: Color(0xFF1F2024),
+    field: Color(0xFF18191D),
+    raised: Color(0xFF2D2F36),
+    popup: Color(0xFF33363E),
+    avatar: Color(0xFF3A3D46),
+    hover: Color(0xFF26282D),
+    border: Color(0xFF45474F),
+    divider: Color(0xFF2E3036),
+    focusLine: Color(0xFF6C707B),
+    accent: Color(0xFF2D6FE0),
+    onAccent: Color(0xFFFFFFFF),
+    accentSoft: Color(0xFF2A3B58),
+    link: Color(0xFF82B2FF),
+    selection: Color(0x5582B2FF),
+    online: Color(0xFF34C76F),
+    sentBg: Color(0xFF28559F),
+    sentText: Color(0xFFFFFFFF),
+    sentText2: Color(0xFFCFDEF8),
+    sentTile: Color(0x2E000000),
+    sentLine: Color(0x4DFFFFFF),
+    sentSelection: Color(0x59000000),
+    alert: Color(0xFFD5383F),
+    onAlert: Color(0xFFFFFFFF),
+    alertSoft: Color(0xFF3D2528),
+    alertText: Color(0xFFFF8781),
+    amber: Color(0xFFF2C14E),
+    text: Color(0xFFECEDF0),
+    textBright: Color(0xFFFFFFFF),
+    text2: Color(0xFFB0B3BC),
+    text3: Color(0xFF989BA5),
+    hoverTint: Color(0x12FFFFFF),
+    pressTint: Color(0x1FFFFFFF),
+    scrim: Color(0xB30B0C0F),
+    overlay: Color(0xCC0E0F12),
+    shadow: Color(0x80000000),
+  );
+
+  /// 浅色。
+  static const AppColors light = AppColors._(
+    brightness: Brightness.light,
+    bg: Color(0xFFFFFFFF),
+    panel: Color(0xFFF4F5F7),
+    field: Color(0xFFFFFFFF),
+    raised: Color(0xFFECEDF1),
+    popup: Color(0xFFFFFFFF),
+    avatar: Color(0xFFD9DCE4),
+    hover: Color(0xFFE9EAEF),
+    border: Color(0xFFCDD0D8),
+    divider: Color(0xFFE1E3E8),
+    focusLine: Color(0xFF868C99),
+    accent: Color(0xFF1F68DB),
+    onAccent: Color(0xFFFFFFFF),
+    accentSoft: Color(0xFFD9E6FC),
+    link: Color(0xFF1A5BC4),
+    selection: Color(0x551A5BC4),
+    online: Color(0xFF178A44),
+    sentBg: Color(0xFF1D60CC),
+    sentText: Color(0xFFFFFFFF),
+    sentText2: Color(0xFFE2ECFD),
+    sentTile: Color(0x26000000),
+    sentLine: Color(0x66FFFFFF),
+    sentSelection: Color(0x59000000),
+    alert: Color(0xFFCF2F38),
+    onAlert: Color(0xFFFFFFFF),
+    alertSoft: Color(0xFFFBE6E6),
+    alertText: Color(0xFFB9222B),
+    amber: Color(0xFF7F5400),
+    text: Color(0xFF1C1D21),
+    textBright: Color(0xFF0D0E11),
+    text2: Color(0xFF565A65),
+    text3: Color(0xFF646873),
+    hoverTint: Color(0x0D000000),
+    pressTint: Color(0x1A000000),
+    scrim: Color(0x59101318),
+    overlay: Color(0xD9F4F5F7),
+    shadow: Color(0x33000000),
+  );
+
+  /// 二维码不跟着切换：始终白底深码，扫得出来。
+  static const Color qrBackground = Color(0xFFFFFFFF);
+  static const Color qrForeground = Color(0xFF111318);
 
   /// 对话框和菜单的投影。
-  static const List<BoxShadow> popupShadow = [
-    BoxShadow(color: Color(0x80000000), blurRadius: 32, offset: Offset(0, 12)),
+  List<BoxShadow> get popupShadow => [
+    BoxShadow(color: shadow, blurRadius: 32, offset: const Offset(0, 12)),
   ];
 
+  /// 浮层的外观：菜单、悬停说明、短提示。
+  BoxDecoration popupDecoration({Color? fill, bool shadow = true}) =>
+      BoxDecoration(
+        color: fill ?? popup,
+        borderRadius: AppTheme.corners,
+        border: Border.all(color: border),
+        boxShadow: shadow ? popupShadow : null,
+      );
+
+  /// 主按钮：一个界面里最该点的那个。
+  ButtonStyle get primaryButton =>
+      AppTheme._button(this, background: accent, foreground: onAccent);
+
+  /// 次要按钮：描边，没有底。
+  ButtonStyle get secondaryButton => AppTheme._button(this, foreground: text);
+
+  /// 自己发的气泡里的次要按钮。
+  ButtonStyle get sentButton => AppTheme._button(
+    this,
+    foreground: sentText,
+    disabled: sentText2,
+    line: sentLine,
+  );
+
+  /// 危险确认：挂断、不可恢复操作的确认键。
+  ButtonStyle get dangerFilledButton =>
+      AppTheme._button(this, background: alert, foreground: onAlert);
+
+  /// 只有写死的两套，没有要改的。
+  @override
+  AppColors copyWith() => this;
+
+  /// 切换不做渐变，直接换。
+  @override
+  AppColors lerp(AppColors? other, double t) =>
+      other == null || t < 0.5 ? this : other;
+}
+
+extension AppColorsContext on BuildContext {
+  /// 当前这套颜色；系统切换深浅时，用到它的地方会重画。
+  AppColors get colors {
+    final theme = Theme.of(this);
+    return theme.extension<AppColors>() ??
+        (theme.brightness == Brightness.dark
+            ? AppColors.dark
+            : AppColors.light);
+  }
+}
+
+/// 应用主题：形状、字体和按钮的画法。颜色都在 [AppColors] 里，别的文件不写颜色字面值。
+class AppTheme {
   /// 圆角：按钮、菜单、提示、普通输入框。
   static const double radius = 10;
   static const BorderRadius corners = BorderRadius.all(Radius.circular(radius));
@@ -127,7 +352,7 @@ class AppTheme {
 
   /// 等宽字，只给邀请码、安全码、指纹用。
   static TextStyle mono({
-    Color color = text2,
+    required Color color,
     double size = 12,
     FontWeight weight = FontWeight.w400,
     double? letterSpacing,
@@ -151,15 +376,20 @@ class AppTheme {
     fontFamilyFallback: fontFallback,
   );
 
-  static ButtonStyle _button({
-    required Color? background,
+  static ButtonStyle _button(
+    AppColors colors, {
+    Color? background,
     required Color foreground,
+    Color? disabled,
+    Color? line,
   }) {
     // 底色和描边由 [ButtonSkin] 画（按下时连同外框一起缩小），Material 本身透明。
     return ButtonStyle(
       backgroundColor: WidgetStateProperty.all(Colors.transparent),
       foregroundColor: WidgetStateProperty.resolveWith(
-        (states) => states.contains(WidgetState.disabled) ? text3 : foreground,
+        (states) => states.contains(WidgetState.disabled)
+            ? disabled ?? colors.text3
+            : foreground,
       ),
       side: WidgetStateProperty.all(BorderSide.none),
       overlayColor: WidgetStateProperty.all(Colors.transparent),
@@ -182,115 +412,107 @@ class AppTheme {
             ? SystemMouseCursors.basic
             : SystemMouseCursors.click,
       ),
-      backgroundBuilder: (context, states, child) =>
-          ButtonSkin(states: states, fill: background, child: child),
+      backgroundBuilder: (context, states, child) => ButtonSkin(
+        states: states,
+        fill: background,
+        line: line,
+        child: child,
+      ),
     );
   }
-
-  /// 主按钮：一个界面里最该点的那个。
-  static final ButtonStyle primaryButton = _button(
-    background: accent,
-    foreground: onAccent,
-  );
-
-  /// 次要按钮：描边，没有底。
-  static final ButtonStyle secondaryButton = _button(
-    background: null,
-    foreground: text,
-  );
-
-  /// 危险确认：挂断、不可恢复操作的确认键。
-  static final ButtonStyle dangerFilledButton = _button(
-    background: alert,
-    foreground: onAlert,
-  );
 
   static OutlineInputBorder _inputBorder(Color color) => OutlineInputBorder(
     borderRadius: corners,
     borderSide: BorderSide(color: color),
   );
 
-  static ThemeData get dark {
-    const base = TextStyle(
-      color: text,
+  static final ThemeData dark = _theme(AppColors.dark);
+  static final ThemeData light = _theme(AppColors.light);
+
+  static ThemeData _theme(AppColors colors) {
+    final scheme = colors.brightness == Brightness.dark
+        ? ColorScheme.dark
+        : ColorScheme.light;
+    final base = TextStyle(
+      color: colors.text,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFallback,
     );
     return ThemeData(
       useMaterial3: false,
-      brightness: Brightness.dark,
-      scaffoldBackgroundColor: bg,
-      canvasColor: panel,
-      colorScheme: const ColorScheme.dark(
-        primary: accent,
-        onPrimary: onAccent,
-        secondary: accent,
-        onSecondary: onAccent,
-        surface: panel,
-        onSurface: text,
-        error: alertText,
-        onError: onAlert,
+      brightness: colors.brightness,
+      extensions: [colors],
+      scaffoldBackgroundColor: colors.bg,
+      canvasColor: colors.panel,
+      colorScheme: scheme(
+        primary: colors.accent,
+        onPrimary: colors.onAccent,
+        secondary: colors.accent,
+        onSecondary: colors.onAccent,
+        surface: colors.panel,
+        onSurface: colors.text,
+        error: colors.alertText,
+        onError: colors.onAlert,
       ),
-      dividerColor: divider,
+      dividerColor: colors.divider,
       fontFamily: fontFamily,
       fontFamilyFallback: fontFallback,
       // 桌面端不要水波纹，悬停和按下只换底色。
       splashFactory: NoSplash.splashFactory,
       // 默认在 Windows 上会把输入框压矮 8，和旁边的按钮对不齐
       visualDensity: VisualDensity.standard,
-      hoverColor: hoverTint,
-      highlightColor: hoverTint,
-      focusColor: pressTint,
-      progressIndicatorTheme: const ProgressIndicatorThemeData(
-        color: accent,
-        linearTrackColor: border,
+      // 悬停、按下、焦点都由控件自己画。Material 自带的那层记着刚悬停时的透明度，
+      // 系统切换深浅后不会更新。
+      hoverColor: Colors.transparent,
+      highlightColor: Colors.transparent,
+      focusColor: Colors.transparent,
+      progressIndicatorTheme: ProgressIndicatorThemeData(
+        color: colors.link,
+        linearTrackColor: colors.border,
       ),
-      textSelectionTheme: const TextSelectionThemeData(
-        cursorColor: accent,
-        selectionColor: Color(0x5500F5A0),
-        selectionHandleColor: accent,
+      textSelectionTheme: TextSelectionThemeData(
+        cursorColor: colors.link,
+        selectionColor: colors.selection,
+        selectionHandleColor: colors.link,
       ),
       tooltipTheme: TooltipThemeData(
         waitDuration: const Duration(milliseconds: 400),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: const BoxDecoration(
-          color: raised,
-          borderRadius: corners,
-          boxShadow: popupShadow,
-        ),
+        decoration: colors.popupDecoration(),
         textStyle: base.copyWith(fontSize: 12),
       ),
       dialogTheme: DialogThemeData(
-        backgroundColor: panel,
+        backgroundColor: colors.panel,
         elevation: 0,
-        barrierColor: scrim,
-        shape: const RoundedRectangleBorder(
+        barrierColor: colors.scrim,
+        shape: RoundedRectangleBorder(
           borderRadius: cardCorners,
-          side: BorderSide(color: border),
+          side: BorderSide(color: colors.border),
         ),
         titleTextStyle: base.copyWith(
           fontSize: 16,
           fontWeight: FontWeight.w600,
         ),
         contentTextStyle: base.copyWith(
-          color: text2,
+          color: colors.text2,
           fontSize: 13.5,
           height: 1.6,
         ),
       ),
       popupMenuTheme: PopupMenuThemeData(
-        color: raised,
+        color: colors.popup,
         elevation: 12,
         shadowColor: Colors.black,
-        shape: const RoundedRectangleBorder(
+        shape: RoundedRectangleBorder(
           borderRadius: corners,
-          side: BorderSide(color: border),
+          side: BorderSide(color: colors.border),
         ),
         textStyle: base.copyWith(fontSize: 13.5),
       ),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
-        backgroundColor: raised,
+        // 底、描边和内边距由 [_Toast] 画
+        backgroundColor: Colors.transparent,
         elevation: 0,
         shape: const RoundedRectangleBorder(borderRadius: corners),
         contentTextStyle: base.copyWith(fontSize: 13),
@@ -298,32 +520,32 @@ class AppTheme {
       scrollbarTheme: ScrollbarThemeData(
         thickness: WidgetStateProperty.all(6),
         radius: const Radius.circular(3),
-        thumbColor: WidgetStateProperty.all(border),
+        thumbColor: WidgetStateProperty.all(colors.border),
       ),
       textTheme: TextTheme(
         titleMedium: base.copyWith(fontSize: 15, fontWeight: FontWeight.w500),
         bodyLarge: base.copyWith(fontSize: 16),
         bodyMedium: base.copyWith(fontSize: 14),
-        bodySmall: base.copyWith(color: text2, fontSize: 12),
+        bodySmall: base.copyWith(color: colors.text2, fontSize: 12),
         labelLarge: base.copyWith(fontSize: 14, fontWeight: FontWeight.w500),
       ),
-      iconTheme: const IconThemeData(color: text2, size: 20),
-      dividerTheme: const DividerThemeData(
-        color: divider,
+      iconTheme: IconThemeData(color: colors.text2, size: 20),
+      dividerTheme: DividerThemeData(
+        color: colors.divider,
         thickness: 1,
         space: 1,
       ),
       inputDecorationTheme: InputDecorationTheme(
         filled: true,
-        fillColor: field,
+        fillColor: colors.field,
         hoverColor: Colors.transparent,
-        hintStyle: base.copyWith(color: text3, fontSize: 14),
-        errorStyle: base.copyWith(color: alertText, fontSize: 12),
-        border: _inputBorder(border),
-        enabledBorder: _inputBorder(border),
-        focusedBorder: _inputBorder(accent),
-        errorBorder: _inputBorder(alertText),
-        focusedErrorBorder: _inputBorder(alertText),
+        hintStyle: base.copyWith(color: colors.text3, fontSize: 14),
+        errorStyle: base.copyWith(color: colors.alertText, fontSize: 12),
+        border: _inputBorder(colors.border),
+        enabledBorder: _inputBorder(colors.border),
+        focusedBorder: _inputBorder(colors.link),
+        errorBorder: _inputBorder(colors.alertText),
+        focusedErrorBorder: _inputBorder(colors.alertText),
         contentPadding: const EdgeInsets.symmetric(
           horizontal: 12,
           vertical: 12,
@@ -331,9 +553,11 @@ class AppTheme {
       ),
       // Filled＝主按钮，Outlined 和 Text＝次要按钮；
       // 不可恢复的操作用 [dangerFilledButton] 单独指定。
-      filledButtonTheme: FilledButtonThemeData(style: primaryButton),
-      outlinedButtonTheme: OutlinedButtonThemeData(style: secondaryButton),
-      textButtonTheme: TextButtonThemeData(style: secondaryButton),
+      filledButtonTheme: FilledButtonThemeData(style: colors.primaryButton),
+      outlinedButtonTheme: OutlinedButtonThemeData(
+        style: colors.secondaryButton,
+      ),
+      textButtonTheme: TextButtonThemeData(style: colors.secondaryButton),
     );
   }
 }
@@ -354,28 +578,28 @@ class SecurityIcon extends StatelessWidget {
     return Icon(
       verified ? Icons.verified_user_outlined : Icons.gpp_maybe_outlined,
       size: size,
-      color: verified ? AppTheme.text2 : AppTheme.amber,
+      color: verified ? context.colors.text2 : context.colors.amber,
       semanticLabel: verified ? '已验证' : '未验证',
     );
   }
 }
 
-/// 联系人的头像：圆形，放名字的第一个字。在线时右下角有一个荧光绿的小圆点。
+/// 联系人的头像：圆形，放名字的第一个字。在线时右下角有一个绿色的小圆点。
 class ContactMark extends StatelessWidget {
   const ContactMark({
     super.key,
     required this.name,
     this.online = false,
     this.size = 36,
-    this.ring = AppTheme.panel,
+    this.ring,
   });
 
   final String name;
   final bool online;
   final double size;
 
-  /// 小圆点外面那圈的颜色，要和头像所在的底色一样。
-  final Color ring;
+  /// 小圆点外面那圈的颜色，要和头像所在的底色一样；不给就是面板色。
+  final Color? ring;
 
   @override
   Widget build(BuildContext context) {
@@ -390,14 +614,14 @@ class ContactMark extends StatelessWidget {
         children: [
           Container(
             alignment: Alignment.center,
-            decoration: const BoxDecoration(
-              color: AppTheme.raised,
+            decoration: BoxDecoration(
+              color: context.colors.avatar,
               shape: BoxShape.circle,
             ),
             child: Text(
               initial,
               style: TextStyle(
-                color: AppTheme.text2,
+                color: context.colors.text2,
                 fontSize: size * 0.4,
                 fontWeight: FontWeight.w500,
                 height: 1,
@@ -413,9 +637,12 @@ class ContactMark extends StatelessWidget {
                 width: 13,
                 height: 13,
                 decoration: BoxDecoration(
-                  color: AppTheme.accent,
+                  color: context.colors.online,
                   shape: BoxShape.circle,
-                  border: Border.all(color: ring, width: 2),
+                  border: Border.all(
+                    color: ring ?? context.colors.panel,
+                    width: 2,
+                  ),
                 ),
               ),
             ),
@@ -451,11 +678,13 @@ class TermDialog extends StatelessWidget {
       insetPadding: const EdgeInsets.all(24),
       child: Container(
         constraints: BoxConstraints(maxWidth: width),
-        decoration: const BoxDecoration(
-          color: AppTheme.panel,
+        decoration: BoxDecoration(
+          color: context.colors.panel,
           borderRadius: AppTheme.cardCorners,
-          border: Border.fromBorderSide(BorderSide(color: AppTheme.border)),
-          boxShadow: AppTheme.popupShadow,
+          border: Border.fromBorderSide(
+            BorderSide(color: context.colors.border),
+          ),
+          boxShadow: context.colors.popupShadow,
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -520,11 +749,32 @@ void showToast(BuildContext context, String text, {bool error = false}) {
     ?..removeCurrentSnackBar()
     ..showSnackBar(
       SnackBar(
-        content: Text(text),
+        padding: EdgeInsets.zero,
+        content: _Toast(text, error: error),
         duration: Duration(seconds: error ? 4 : 2),
-        backgroundColor: error ? AppTheme.alertSoft : null,
       ),
     );
+}
+
+/// 提示的外观。自己画底色，是因为交给 [SnackBar] 的颜色在弹出那一刻就定死了，
+/// 显示期间系统切换深浅不会跟着变。
+class _Toast extends StatelessWidget {
+  const _Toast(this.text, {required this.error});
+
+  final String text;
+  final bool error;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      decoration: context.colors.popupDecoration(
+        fill: error ? context.colors.alertSoft : null,
+        shadow: false,
+      ),
+      child: Text(text),
+    );
+  }
 }
 
 /// 细进度线。
@@ -574,7 +824,7 @@ class TermSwitch extends StatelessWidget {
                 padding: const EdgeInsets.all(3),
                 alignment: value ? Alignment.centerRight : Alignment.centerLeft,
                 decoration: BoxDecoration(
-                  color: on ? AppTheme.accent : AppTheme.border,
+                  color: on ? context.colors.accent : context.colors.border,
                   borderRadius: AppTheme.pill,
                 ),
                 child: AnimatedContainer(
@@ -583,10 +833,10 @@ class TermSwitch extends StatelessWidget {
                   height: 18,
                   decoration: BoxDecoration(
                     color: on
-                        ? AppTheme.onAccent
+                        ? context.colors.onAccent
                         : onChanged == null
-                        ? AppTheme.text3
-                        : AppTheme.text,
+                        ? context.colors.text3
+                        : context.colors.onAccent,
                     shape: BoxShape.circle,
                   ),
                 ),
@@ -609,8 +859,8 @@ class RoundIconButton extends StatelessWidget {
     this.size = 28,
     this.hitSize = 28,
     this.iconSize = 16,
-    this.background = AppTheme.accent,
-    this.foreground = AppTheme.onAccent,
+    this.background,
+    this.foreground,
   });
 
   final IconData icon;
@@ -623,11 +873,14 @@ class RoundIconButton extends StatelessWidget {
   /// 能点的范围，不小于 28。
   final double hitSize;
   final double iconSize;
-  final Color background;
-  final Color foreground;
+
+  /// 不给就是主色底、白图标。
+  final Color? background;
+  final Color? foreground;
 
   @override
   Widget build(BuildContext context) {
+    final background = this.background;
     return Tooltip(
       message: tooltip,
       child: Pressable(
@@ -645,14 +898,18 @@ class RoundIconButton extends StatelessWidget {
                 height: size,
                 decoration: BoxDecoration(
                   color: disabled
-                      ? AppTheme.raised
-                      : solidTint(background, states),
+                      ? context.colors.raised
+                      : background == null
+                      ? solidTint(context.colors.accent, states)
+                      : layerTint(context, background, states),
                   shape: BoxShape.circle,
                 ),
                 child: Icon(
                   icon,
                   size: iconSize,
-                  color: disabled ? AppTheme.text3 : foreground,
+                  color: disabled
+                      ? context.colors.text3
+                      : foreground ?? context.colors.onAccent,
                 ),
               ),
             ),

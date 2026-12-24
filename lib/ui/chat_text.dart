@@ -113,6 +113,7 @@ class MessageText extends StatefulWidget {
     super.key,
     required this.style,
     required this.linkColor,
+    this.selectionColor,
     this.onLinkOpenFailed,
     this.openLink = openExternalLink,
   });
@@ -120,6 +121,9 @@ class MessageText extends StatefulWidget {
   final String text;
   final TextStyle style;
   final Color linkColor;
+
+  /// 选中文字的底；不给就用主题的。
+  final Color? selectionColor;
 
   /// 链接没打开时调用，给用户提示。
   final VoidCallback? onLinkOpenFailed;
@@ -186,7 +190,6 @@ class _MessageTextState extends State<MessageText> {
   TextSpan _buildSpan() {
     var linkIndex = 0;
     return TextSpan(
-      style: widget.style,
       children: [
         for (final piece in _pieces)
           if (!piece.isLink)
@@ -264,6 +267,10 @@ class _MessageTextState extends State<MessageText> {
       },
       child: SelectableText.rich(
         _buildSpan(),
+        // 样式不放进内容里：内容一变，选中的字和开着的右键菜单就没了，
+        // 而系统切换深浅只该换颜色
+        style: widget.style,
+        selectionColor: widget.selectionColor,
         contextMenuBuilder: _contextMenu,
       ),
     );
@@ -296,12 +303,7 @@ class TermContextMenu extends StatelessWidget {
         child: Container(
           constraints: const BoxConstraints(minWidth: 160),
           padding: const EdgeInsets.symmetric(vertical: 8),
-          decoration: const BoxDecoration(
-            color: AppTheme.raised,
-            borderRadius: AppTheme.corners,
-            border: Border.fromBorderSide(BorderSide(color: AppTheme.border)),
-            boxShadow: AppTheme.popupShadow,
-          ),
+          decoration: context.colors.popupDecoration(),
           // 菜单直接挂在最上层，没有 Material 就拿不到主题的字体
           child: Material(
             type: MaterialType.transparency,
@@ -311,55 +313,16 @@ class TermContextMenu extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   for (final item in items)
-                    _TermMenuItem(
-                      label: item.label ?? '',
-                      onPressed: item.onPressed,
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: item.onPressed,
+                      child: TermMenuRow(
+                        label: item.label ?? '',
+                        enabled: item.onPressed != null,
+                      ),
                     ),
                 ],
               ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _TermMenuItem extends StatefulWidget {
-  const _TermMenuItem({required this.label, required this.onPressed});
-
-  final String label;
-  final VoidCallback? onPressed;
-
-  @override
-  State<_TermMenuItem> createState() => _TermMenuItemState();
-}
-
-class _TermMenuItemState extends State<_TermMenuItem> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = widget.onPressed != null;
-    final active = enabled && _hovered;
-    return MouseRegion(
-      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onPressed,
-        child: AnimatedContainer(
-          duration: Motion.fast,
-          color: active ? AppTheme.hoverTint : Colors.transparent,
-          height: 36,
-          alignment: Alignment.centerLeft,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Text(
-            widget.label,
-            style: TextStyle(
-              color: enabled ? AppTheme.text : AppTheme.text3,
-              fontSize: 13.5,
             ),
           ),
         ),

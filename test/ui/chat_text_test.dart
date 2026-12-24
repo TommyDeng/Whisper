@@ -73,7 +73,7 @@ void main() {
         MessageText(
           'https://example.com',
           style: const TextStyle(fontSize: 14),
-          linkColor: AppTheme.accent,
+          linkColor: AppColors.dark.link,
           openLink: (url) async {
             opened.add(url);
             return true;
@@ -109,7 +109,7 @@ void main() {
         MessageText(
           'https://example.com',
           style: const TextStyle(fontSize: 14),
-          linkColor: AppTheme.accent,
+          linkColor: AppColors.dark.link,
           openLink: (url) async {
             opened.add(url);
             return true;
@@ -173,10 +173,10 @@ void main() {
     );
     await tester.pumpWidget(
       host(
-        const MessageText(
+        MessageText(
           '你好啊',
-          style: TextStyle(fontSize: 14),
-          linkColor: AppTheme.accent,
+          style: const TextStyle(fontSize: 14),
+          linkColor: AppColors.dark.link,
         ),
       ),
     );

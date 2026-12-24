@@ -91,7 +91,7 @@ class _ConfirmDialogState extends State<_ConfirmDialog> {
               ),
               FilledButton(
                 autofocus: !widget.danger,
-                style: widget.danger ? AppTheme.dangerFilledButton : null,
+                style: widget.danger ? context.colors.dangerFilledButton : null,
                 onPressed: action == null
                     ? () => closeTermDialog(context, true)
                     : () => _busy.run(() => _run(action)),

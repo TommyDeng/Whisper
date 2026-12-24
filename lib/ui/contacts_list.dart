@@ -68,8 +68,8 @@ class _ContactItemState extends State<ContactItem> {
     final contact = widget.contact;
     final selected = widget.selected;
     final rowColor = selected
-        ? AppTheme.accentSoft
-        : (_hovered ? AppTheme.hover : AppTheme.panel);
+        ? context.colors.accentSoft
+        : (_hovered ? context.colors.hover : context.colors.panel);
     final subtitle = !contact.hasSession
         ? '旧版联系人，需要重新配对'
         : (widget.online ? '在线' : '离线');
@@ -96,7 +96,7 @@ class _ContactItemState extends State<ContactItem> {
             foregroundDecoration: widget.focused
                 ? BoxDecoration(
                     borderRadius: AppTheme.corners,
-                    border: Border.all(color: AppTheme.accent, width: 2),
+                    border: Border.all(color: context.colors.link, width: 2),
                   )
                 : null,
             child: Row(
@@ -119,8 +119,8 @@ class _ContactItemState extends State<ContactItem> {
                               contact.name,
                               style: TextStyle(
                                 color: selected
-                                    ? AppTheme.textBright
-                                    : AppTheme.text,
+                                    ? context.colors.textBright
+                                    : context.colors.text,
                                 fontSize: 14.5,
                                 fontWeight: widget.unread > 0
                                     ? FontWeight.w600
@@ -144,8 +144,8 @@ class _ContactItemState extends State<ContactItem> {
                       const SizedBox(height: 2),
                       Text(
                         subtitle,
-                        style: const TextStyle(
-                          color: AppTheme.text2,
+                        style: TextStyle(
+                          color: context.colors.text2,
                           fontSize: 12,
                         ),
                         overflow: TextOverflow.ellipsis,
@@ -702,7 +702,7 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
   Widget _buildSidebar(Contact? selected) {
     final pendingRequests = _services.pairing.incomingRequests.length;
     return ColoredBox(
-      color: AppTheme.panel,
+      color: context.colors.panel,
       child: Column(
         children: [
           SizedBox(
@@ -712,13 +712,13 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  const Expanded(
+                  Expanded(
                     child: Text(
                       '耳语',
                       overflow: TextOverflow.clip,
                       softWrap: false,
                       style: TextStyle(
-                        color: AppTheme.text,
+                        color: context.colors.text,
                         fontSize: 20,
                         fontWeight: FontWeight.w600,
                       ),
@@ -751,9 +751,9 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
           ValueListenableBuilder(
             valueListenable: _services.identityManager.unavailable,
             builder: (context, unavailable, _) => unavailable
-                ? const _SidebarNotice(
+                ? _SidebarNotice(
                     icon: Icons.key_off_outlined,
-                    color: AppTheme.alertText,
+                    color: context.colors.alertText,
                     text:
                         '读不到本机的身份密钥，暂时不能收发消息。正在自动重试；'
                         '如果一直这样，先重启电脑再看。',
@@ -765,7 +765,7 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
             builder: (context, _) => switch (_services.updates.available) {
               final version? => _SidebarNotice(
                 icon: Icons.system_update_alt,
-                color: AppTheme.amber,
+                color: context.colors.amber,
                 text: '有新版本 $version',
                 onTap: _openAbout,
               ),
@@ -775,8 +775,8 @@ class _ContactsListScreenState extends State<ContactsListScreen> {
           if (pendingRequests > 0)
             _SidebarNotice(
               icon: Icons.person_add_outlined,
-              color: AppTheme.text,
-              background: AppTheme.accentSoft,
+              color: context.colors.text,
+              background: context.colors.accentSoft,
               text: '有 $pendingRequests 个配对请求等你处理',
               onTap: _openPairing,
             ),
@@ -824,9 +824,9 @@ class _NoChatSelected extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const ColoredBox(
-      color: AppTheme.bg,
-      child: Center(
+    return ColoredBox(
+      color: context.colors.bg,
+      child: const Center(
         child: _EmptyState(
           icon: Icons.chat_bubble_outline,
           title: '选一个联系人开始聊天',
@@ -860,18 +860,18 @@ class _EmptyState extends StatelessWidget {
           Container(
             width: 56,
             height: 56,
-            decoration: const BoxDecoration(
-              color: AppTheme.raised,
+            decoration: BoxDecoration(
+              color: context.colors.raised,
               shape: BoxShape.circle,
             ),
-            child: Icon(icon, size: 24, color: AppTheme.text2),
+            child: Icon(icon, size: 24, color: context.colors.text2),
           ),
           const SizedBox(height: 16),
           Text(
             title,
             textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: AppTheme.text,
+            style: TextStyle(
+              color: context.colors.text,
               fontSize: 15,
               fontWeight: FontWeight.w600,
             ),
@@ -880,7 +880,7 @@ class _EmptyState extends StatelessWidget {
           Text(
             subtitle,
             textAlign: TextAlign.center,
-            style: const TextStyle(color: AppTheme.text2, fontSize: 12.5),
+            style: TextStyle(color: context.colors.text2, fontSize: 12.5),
           ),
           if (action != null) ...[const SizedBox(height: 18), action!],
         ],
@@ -900,8 +900,8 @@ class _UnreadBadge extends StatelessWidget {
     return Container(
       constraints: const BoxConstraints(minWidth: 20, minHeight: 20),
       padding: const EdgeInsets.symmetric(horizontal: 6),
-      decoration: const BoxDecoration(
-        color: AppTheme.alert,
+      decoration: BoxDecoration(
+        color: context.colors.alert,
         borderRadius: AppTheme.pill,
       ),
       // 不用 Container 的 alignment：它会把角标撑满整行的高度。
@@ -910,8 +910,8 @@ class _UnreadBadge extends StatelessWidget {
         heightFactor: 1,
         child: Text(
           label,
-          style: const TextStyle(
-            color: AppTheme.onAlert,
+          style: TextStyle(
+            color: context.colors.onAlert,
             fontSize: 12,
             fontWeight: FontWeight.w600,
             fontFeatures: AppTheme.tabularFigures,
@@ -928,13 +928,15 @@ class _SidebarNotice extends StatelessWidget {
     required this.icon,
     required this.color,
     required this.text,
-    this.background = AppTheme.field,
+    this.background,
     this.onTap,
   });
 
   final IconData icon;
   final Color color;
-  final Color background;
+
+  /// 不给就是输入底。
+  final Color? background;
   final String text;
   final VoidCallback? onTap;
 
@@ -944,20 +946,20 @@ class _SidebarNotice extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
       child: onTap == null
-          ? _content(const {})
+          ? _content(context, const {})
           : Pressable(
               onPressed: onTap,
               scale: Motion.widePressedScale,
-              builder: (context, states) => _content(states),
+              builder: (context, states) => _content(context, states),
             ),
     );
   }
 
-  Widget _content(Set<WidgetState> states) => Container(
+  Widget _content(BuildContext context, Set<WidgetState> states) => Container(
     width: double.infinity,
     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
     decoration: BoxDecoration(
-      color: solidTint(background, states),
+      color: layerTint(context, background ?? context.colors.field, states),
       borderRadius: AppTheme.corners,
     ),
     child: Row(

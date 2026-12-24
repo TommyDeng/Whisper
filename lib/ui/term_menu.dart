@@ -44,14 +44,71 @@ Future<void> showTermMenu(
         PopupMenuItem(
           value: item,
           height: 36,
-          child: Text(
-            item.label,
-            style: item.danger
-                ? const TextStyle(color: AppTheme.alertText)
-                : null,
-          ),
+          padding: EdgeInsets.zero,
+          child: TermMenuRow(label: item.label, danger: item.danger),
         ),
     ],
   );
   chosen?.onSelected();
+}
+
+/// 菜单里一行的外观：悬停铺一层淡底，键盘停在上面时深一点；危险项铺淡红底，红字才够清楚。
+///
+/// 颜色在画的时候才取，菜单开着时系统切换深浅也跟着变。
+class TermMenuRow extends StatefulWidget {
+  const TermMenuRow({
+    super.key,
+    required this.label,
+    this.danger = false,
+    this.enabled = true,
+  });
+
+  final String label;
+  final bool danger;
+  final bool enabled;
+
+  @override
+  State<TermMenuRow> createState() => _TermMenuRowState();
+}
+
+class _TermMenuRowState extends State<TermMenuRow> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final enabled = widget.enabled;
+    final focused =
+        (Focus.maybeOf(context)?.hasPrimaryFocus ?? false) &&
+        FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+    return MouseRegion(
+      cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: AnimatedContainer(
+        duration: Motion.fast,
+        color: !enabled || !(focused || _hovered)
+            ? Colors.transparent
+            : widget.danger
+            ? colors.alertSoft
+            : focused
+            ? colors.pressTint
+            : colors.hoverTint,
+        height: 36,
+        alignment: Alignment.centerLeft,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Text(
+          widget.label,
+          style: TextStyle(
+            color: !enabled
+                ? colors.text3
+                : widget.danger
+                ? colors.alertText
+                : colors.text,
+            fontSize: 13.5,
+          ),
+        ),
+      ),
+    );
+  }
 }

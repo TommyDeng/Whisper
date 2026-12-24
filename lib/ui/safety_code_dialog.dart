@@ -55,11 +55,11 @@ Future<bool?> showSafetyCodeDialog(
               children: [
                 TextSpan(
                   text: contactFingerprint(contact),
-                  style: AppTheme.mono(),
+                  style: AppTheme.mono(color: context.colors.text2),
                 ),
               ],
             ),
-            style: const TextStyle(color: AppTheme.text2, fontSize: 12),
+            style: TextStyle(color: context.colors.text2, fontSize: 12),
           ),
         ],
       ),
@@ -115,15 +115,15 @@ class SafetyCodeBox extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.all(16),
-      decoration: const BoxDecoration(
-        color: AppTheme.field,
+      decoration: BoxDecoration(
+        color: context.colors.field,
         borderRadius: AppTheme.corners,
       ),
       child: SelectableText(
         formatSafetyCode(code),
         textAlign: TextAlign.center,
         style: AppTheme.mono(
-          color: verified ? AppTheme.text : AppTheme.amber,
+          color: verified ? context.colors.text : context.colors.amber,
           size: 15,
           weight: FontWeight.w600,
           letterSpacing: 1.5,

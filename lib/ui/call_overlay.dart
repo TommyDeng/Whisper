@@ -518,7 +518,7 @@ class CallBar extends StatelessWidget {
     final hasPath = active && path != null;
     final roomy = MediaQuery.sizeOf(context).width >= _roomyWidth;
     return Material(
-      color: AppTheme.panel,
+      color: context.colors.panel,
       child: SafeArea(
         bottom: false,
         child: Container(
@@ -526,8 +526,8 @@ class CallBar extends StatelessWidget {
           // 来电、接通、结束一样高，状态一变聊天区不会被顶一下。
           constraints: const BoxConstraints(minHeight: 68),
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-          decoration: const BoxDecoration(
-            border: Border(bottom: BorderSide(color: AppTheme.divider)),
+          decoration: BoxDecoration(
+            border: Border(bottom: BorderSide(color: context.colors.divider)),
           ),
           child: Row(
             children: [
@@ -542,8 +542,8 @@ class CallBar extends StatelessWidget {
                       displayName,
                       overflow: TextOverflow.ellipsis,
                       maxLines: 1,
-                      style: const TextStyle(
-                        color: AppTheme.text,
+                      style: TextStyle(
+                        color: context.colors.text,
                         fontSize: 14,
                         fontWeight: FontWeight.w600,
                         height: 1.4,
@@ -564,8 +564,8 @@ class CallBar extends StatelessWidget {
                               style: TextStyle(
                                 // 重新连接时提醒一下，其余状态都是普通说明
                                 color: snapshot.reconnecting && active
-                                    ? AppTheme.amber
-                                    : AppTheme.text2,
+                                    ? context.colors.amber
+                                    : context.colors.text2,
                                 fontSize: 12,
                                 height: 1.4,
                                 fontFeatures: AppTheme.tabularFigures,
@@ -574,10 +574,10 @@ class CallBar extends StatelessWidget {
                           ),
                           if (hasPath) ...[
                             const SizedBox(width: 8),
-                            const Icon(
+                            Icon(
                               Icons.lock_outline,
                               size: 12,
-                              color: AppTheme.text2,
+                              color: context.colors.text2,
                             ),
                             const SizedBox(width: 4),
                             Flexible(
@@ -588,8 +588,8 @@ class CallBar extends StatelessWidget {
                                     : callPathLabel(path!),
                                 overflow: TextOverflow.ellipsis,
                                 maxLines: 1,
-                                style: const TextStyle(
-                                  color: AppTheme.text2,
+                                style: TextStyle(
+                                  color: context.colors.text2,
                                   fontSize: 12,
                                 ),
                               ),
@@ -610,7 +610,7 @@ class CallBar extends StatelessWidget {
                       curve: Motion.curve,
                       alignment: Alignment.topLeft,
                       child: showStats && showDetails
-                          ? _details()
+                          ? _details(context)
                           : const SizedBox(width: double.infinity),
                     ),
                   ],
@@ -621,7 +621,7 @@ class CallBar extends StatelessWidget {
                 MicLevelBar(level: snapshot.muted ? 0 : micLevel),
               ],
               const SizedBox(width: 12),
-              ..._actions(),
+              ..._actions(context),
             ],
           ),
         ),
@@ -629,9 +629,9 @@ class CallBar extends StatelessWidget {
     );
   }
 
-  Widget _details() {
-    const style = TextStyle(
-      color: AppTheme.text2,
+  Widget _details(BuildContext context) {
+    final style = TextStyle(
+      color: context.colors.text2,
       fontSize: 12,
       fontFeatures: AppTheme.tabularFigures,
     );
@@ -653,21 +653,21 @@ class CallBar extends StatelessWidget {
     );
   }
 
-  List<Widget> _actions() {
+  List<Widget> _actions(BuildContext context) {
     switch (snapshot.phase) {
       case CallPhase.incoming:
         return [
           _BarButton(
             label: '拒接',
             icon: Icons.call_end,
-            style: AppTheme.secondaryButton,
+            style: context.colors.secondaryButton,
             onPressed: () => unawaited(calls.decline()),
           ),
           const SizedBox(width: 8),
           _BarButton(
             label: '接听',
             icon: Icons.call,
-            style: AppTheme.primaryButton,
+            style: context.colors.primaryButton,
             onPressed: () => unawaited(calls.accept()),
           ),
         ];
@@ -678,16 +678,16 @@ class CallBar extends StatelessWidget {
           _BarButton(
             label: snapshot.muted ? '取消静音' : '静音',
             icon: snapshot.muted ? Icons.mic_off : Icons.mic_none,
-            style: AppTheme.secondaryButton,
+            style: context.colors.secondaryButton,
             // 已静音时图标变黄，提醒对方现在听不到你。
-            iconColor: snapshot.muted ? AppTheme.amber : null,
+            iconColor: snapshot.muted ? context.colors.amber : null,
             onPressed: () => calls.setMuted(!snapshot.muted),
           ),
           const SizedBox(width: 8),
           _BarButton(
             label: '挂断',
             icon: Icons.call_end,
-            style: AppTheme.dangerFilledButton,
+            style: context.colors.dangerFilledButton,
             onPressed: () => unawaited(calls.hangup()),
           ),
         ];
@@ -696,7 +696,7 @@ class CallBar extends StatelessWidget {
           _BarButton(
             label: '关闭',
             icon: Icons.close,
-            style: AppTheme.secondaryButton,
+            style: context.colors.secondaryButton,
             onPressed: calls.dismiss,
           ),
         ];
@@ -719,8 +719,8 @@ class _DetailsToggle extends StatelessWidget {
       onPressed: onPressed,
       builder: (context, states) {
         final color = states.contains(WidgetState.hovered)
-            ? AppTheme.text
-            : AppTheme.text2;
+            ? context.colors.text
+            : context.colors.text2;
         return ConstrainedBox(
           constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
           child: Row(
@@ -865,7 +865,9 @@ class MicLevelBar extends StatelessWidget {
             Expanded(
               child: DecoratedBox(
                 decoration: BoxDecoration(
-                  color: i < filled ? AppTheme.text2 : AppTheme.border,
+                  color: i < filled
+                      ? context.colors.text2
+                      : context.colors.border,
                   borderRadius: AppTheme.pill,
                 ),
               ),

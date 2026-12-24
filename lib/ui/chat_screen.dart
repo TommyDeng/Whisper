@@ -60,22 +60,22 @@ class ChatBubble extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (icon, tooltip, color) = switch (status) {
-      OutgoingStatus.sending => (Icons.schedule, '发送中', AppTheme.text3),
-      OutgoingStatus.sent => (Icons.done, '已发送', AppTheme.text3),
-      OutgoingStatus.delivered => (Icons.done_all, '已送达', AppTheme.text2),
+      OutgoingStatus.sending => (Icons.schedule, '发送中', context.colors.text3),
+      OutgoingStatus.sent => (Icons.done, '已发送', context.colors.text3),
+      OutgoingStatus.delivered => (Icons.done_all, '已送达', context.colors.text2),
       OutgoingStatus.failed => (
         Icons.error_outline,
         '发送失败',
-        AppTheme.alertText,
+        context.colors.alertText,
       ),
-      null => (Icons.done, '', AppTheme.text3),
+      null => (Icons.done, '', context.colors.text3),
     };
-    const burnMark = Tooltip(
+    final burnMark = Tooltip(
       message: '阅后即焚：读过之后两边都会删除',
       child: Icon(
         Icons.local_fire_department_outlined,
         size: 14,
-        color: AppTheme.alertText,
+        color: context.colors.alertText,
       ),
     );
     return Row(
@@ -105,7 +105,9 @@ class ChatBubble extends StatelessWidget {
             decoration: bare
                 ? null
                 : BoxDecoration(
-                    color: isSent ? AppTheme.sentBg : AppTheme.raised,
+                    color: isSent
+                        ? context.colors.sentBg
+                        : context.colors.raised,
                     borderRadius: AppTheme.bubbleCorners(isSent: isSent),
                   ),
             child:
@@ -113,12 +115,17 @@ class ChatBubble extends StatelessWidget {
                 MessageText(
                   text ?? '',
                   style: TextStyle(
-                    color: isSent ? AppTheme.sentText : AppTheme.text,
+                    color: isSent
+                        ? context.colors.sentText
+                        : context.colors.text,
                     fontSize: 14.5,
                     height: 1.45,
                     fontWeight: FontWeight.w400,
                   ),
-                  linkColor: AppTheme.accent,
+                  linkColor: isSent
+                      ? context.colors.sentText
+                      : context.colors.link,
+                  selectionColor: isSent ? context.colors.sentSelection : null,
                   onLinkOpenFailed: () =>
                       showToast(context, '无法打开这个链接', error: true),
                 ),
@@ -144,10 +151,11 @@ class CallMessageBody extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final display = callRecordDisplay(record);
-    final textColor = isSent ? AppTheme.sentText : AppTheme.text;
-    final iconColor = display.alert
-        ? AppTheme.alertText
-        : (isSent ? AppTheme.sentText : AppTheme.text2);
+    final textColor = isSent ? context.colors.sentText : context.colors.text;
+    // 自己的气泡里不用红色，意思由文字说
+    final iconColor = isSent
+        ? context.colors.sentText
+        : (display.alert ? context.colors.alertText : context.colors.text2);
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -854,7 +862,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final uploads = _files.uploads(_sessionId);
     final incoming = _files.incoming(_sessionId);
     return Scaffold(
-      backgroundColor: AppTheme.bg,
+      backgroundColor: context.colors.bg,
       body: FileDropTarget(
         onHover: (hover) {
           if (!mounted || hover == _dropHover) return;
@@ -876,15 +884,15 @@ class _ChatScreenState extends State<ChatScreen> {
       child: Container(
         margin: const EdgeInsets.all(12),
         decoration: BoxDecoration(
-          color: AppTheme.scrim,
+          color: context.colors.overlay,
           borderRadius: AppTheme.cardCorners,
-          border: Border.all(color: AppTheme.text2, width: 2),
+          border: Border.all(color: context.colors.text2, width: 2),
         ),
         alignment: Alignment.center,
         child: Text(
           _burn ? '阅后即焚开着时不能发文件' : '松手添加',
           style: TextStyle(
-            color: _burn ? AppTheme.amber : AppTheme.text,
+            color: _burn ? context.colors.amber : context.colors.text,
             fontSize: 16,
           ),
         ),
@@ -980,9 +988,9 @@ class _ChatScreenState extends State<ChatScreen> {
     return Container(
       height: 64,
       padding: const EdgeInsets.only(left: 8, right: 12),
-      decoration: const BoxDecoration(
-        color: AppTheme.panel,
-        border: Border(bottom: BorderSide(color: AppTheme.divider)),
+      decoration: BoxDecoration(
+        color: context.colors.panel,
+        border: Border(bottom: BorderSide(color: context.colors.divider)),
       ),
       child: Row(
         children: [
@@ -1007,7 +1015,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
                       color: states.contains(WidgetState.hovered)
-                          ? AppTheme.hoverTint
+                          ? context.colors.hoverTint
                           : null,
                       borderRadius: AppTheme.corners,
                     ),
@@ -1028,8 +1036,8 @@ class _ChatScreenState extends State<ChatScreen> {
                                     child: Text(
                                       widget.contactName,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: AppTheme.text,
+                                      style: TextStyle(
+                                        color: context.colors.text,
                                         fontSize: 16,
                                         fontWeight: FontWeight.w600,
                                       ),
@@ -1045,8 +1053,8 @@ class _ChatScreenState extends State<ChatScreen> {
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
                                   color: _verified
-                                      ? AppTheme.text2
-                                      : AppTheme.amber,
+                                      ? context.colors.text2
+                                      : context.colors.amber,
                                   fontSize: 12,
                                 ),
                               ),
@@ -1072,7 +1080,7 @@ class _ChatScreenState extends State<ChatScreen> {
             icon: _burn
                 ? Icons.local_fire_department
                 : Icons.local_fire_department_outlined,
-            color: _burn ? AppTheme.alertText : AppTheme.text2,
+            color: _burn ? context.colors.alertText : null,
             onPressed: () => unawaited(_busy.of('burn').run(_toggleBurn)),
           ),
         ],
@@ -1085,24 +1093,24 @@ class _ChatScreenState extends State<ChatScreen> {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
     }
     if (_messages.isEmpty) {
-      return const Center(
+      return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.lock_outline, size: 32, color: AppTheme.text2),
-            SizedBox(height: 12),
+            Icon(Icons.lock_outline, size: 32, color: context.colors.text2),
+            const SizedBox(height: 12),
             Text(
               '暂无消息',
               style: TextStyle(
-                color: AppTheme.text,
+                color: context.colors.text,
                 fontSize: 15,
                 fontWeight: FontWeight.w600,
               ),
             ),
-            SizedBox(height: 4),
+            const SizedBox(height: 4),
             Text(
               '消息端到端加密，只有你们两人能看到',
-              style: TextStyle(color: AppTheme.text2, fontSize: 12.5),
+              style: TextStyle(color: context.colors.text2, fontSize: 12.5),
             ),
           ],
         ),
@@ -1144,9 +1152,9 @@ class _ChatScreenState extends State<ChatScreen> {
             right: 16,
             bottom: 12,
             child: DecoratedBox(
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                boxShadow: AppTheme.popupShadow,
+                boxShadow: context.colors.popupShadow,
               ),
               child: RoundIconButton(
                 tooltip: '回到底部',
@@ -1154,8 +1162,8 @@ class _ChatScreenState extends State<ChatScreen> {
                 size: 40,
                 hitSize: 40,
                 iconSize: 24,
-                background: AppTheme.raised,
-                foreground: AppTheme.text,
+                background: context.colors.raised,
+                foreground: context.colors.text,
                 onPressed: _jumpToBottom,
               ),
             ),

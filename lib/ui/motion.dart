@@ -3,7 +3,7 @@
 /// 全应用的按钮都走这里的两套外观：
 /// - Material 按钮（Filled / Outlined / Text）由 [AppTheme] 的 ButtonStyle 调 [ButtonSkin]；
 /// - 图标按钮用 [TermIconButton] 和 [RoundIconButton]，底下都是 [Pressable]。
-/// 两套的手感一样：悬停变亮、按下缩小一点、松开弹回；键盘停在上面时外面有一圈焦点框。
+/// 两套的手感一样：悬停有变化、按下缩小一点、松开弹回；键盘停在上面时外面有一圈焦点框。
 library;
 
 import 'dart:async';
@@ -36,12 +36,20 @@ abstract final class Motion {
   static const Duration minPress = Duration(milliseconds: 90);
 }
 
-/// 实心底色随悬停提亮、按下压暗。
+/// 主按钮和红按钮的底色：悬停、按下都压暗，白字才一直看得清。
 Color solidTint(Color color, Set<WidgetState> states) =>
     states.contains(WidgetState.pressed)
     ? Color.lerp(color, Colors.black, 0.18)!
     : states.contains(WidgetState.hovered)
-    ? Color.lerp(color, Colors.white, 0.18)!
+    ? Color.lerp(color, Colors.black, 0.08)!
+    : color;
+
+/// 其它有底色的控件（横幅、附件的 ×、回到底部）：在原来的底色上铺一层悬停、按下。
+Color layerTint(BuildContext context, Color color, Set<WidgetState> states) =>
+    states.contains(WidgetState.pressed)
+    ? Color.alphaBlend(context.colors.pressTint, color)
+    : states.contains(WidgetState.hovered)
+    ? Color.alphaBlend(context.colors.hoverTint, color)
     : color;
 
 /// 键盘焦点框：[child] 外面隔一点的一圈主色线。画在外面，不占地方。
@@ -62,16 +70,19 @@ class FocusRing extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return CustomPaint(
-      foregroundPainter: visible ? _RingPainter(corners) : null,
+      foregroundPainter: visible
+          ? _RingPainter(corners, context.colors.link)
+          : null,
       child: child,
     );
   }
 }
 
 class _RingPainter extends CustomPainter {
-  const _RingPainter(this.corners);
+  const _RingPainter(this.corners, this.color);
 
   final BorderRadius corners;
+  final Color color;
 
   static const double _gap = 2;
   static const double _width = 2;
@@ -81,7 +92,7 @@ class _RingPainter extends CustomPainter {
     canvas.drawRRect(
       corners.toRRect(Offset.zero & size).inflate(_gap + _width / 2),
       Paint()
-        ..color = AppTheme.accent
+        ..color = color
         ..style = PaintingStyle.stroke
         ..strokeWidth = _width,
     );
@@ -89,7 +100,7 @@ class _RingPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_RingPainter oldDelegate) =>
-      oldDelegate.corners != corners;
+      oldDelegate.corners != corners || oldDelegate.color != color;
 }
 
 /// Material 按钮的外观：底色、描边、按下缩放。
@@ -101,6 +112,7 @@ class ButtonSkin extends StatelessWidget {
     super.key,
     required this.states,
     required this.fill,
+    this.line,
     required this.child,
   });
 
@@ -108,6 +120,9 @@ class ButtonSkin extends StatelessWidget {
 
   /// 平时的底色；null 表示描边按钮。
   final Color? fill;
+
+  /// 描边按钮的描边颜色；不给就是普通描边色。
+  final Color? line;
   final Widget? child;
 
   @override
@@ -118,12 +133,12 @@ class ButtonSkin extends StatelessWidget {
     final fill = this.fill;
     final Color background;
     if (fill != null) {
-      background = disabled ? AppTheme.raised : solidTint(fill, states);
+      background = disabled ? context.colors.raised : solidTint(fill, states);
     } else {
       background = pressed
-          ? AppTheme.pressTint
+          ? context.colors.pressTint
           : hovered
-          ? AppTheme.hoverTint
+          ? context.colors.hoverTint
           : Colors.transparent;
     }
     return AnimatedScale(
@@ -139,7 +154,9 @@ class ButtonSkin extends StatelessWidget {
           decoration: BoxDecoration(
             color: background,
             borderRadius: AppTheme.corners,
-            border: fill == null ? Border.all(color: AppTheme.border) : null,
+            border: fill == null
+                ? Border.all(color: line ?? context.colors.border)
+                : null,
           ),
           child: child,
         ),
@@ -284,7 +301,7 @@ class _PressableState extends State<Pressable> {
 
 /// 无底色的图标按钮：标题栏、输入栏、对话框关闭键。
 ///
-/// 悬停时铺一层浅底、图标变亮，按下缩小。替代 Material 2 的 IconButton
+/// 悬停时铺一层浅底、图标变成正文色，按下缩小。替代 Material 2 的 IconButton
 /// （它不认 ButtonStyle，没法和别的按钮做成一样的手感）。
 class TermIconButton extends StatelessWidget {
   const TermIconButton({
@@ -294,7 +311,7 @@ class TermIconButton extends StatelessWidget {
     required this.onPressed,
     this.size = 36,
     this.iconSize = 20,
-    this.color = AppTheme.text2,
+    this.color,
     this.hoverColor,
   });
 
@@ -304,10 +321,10 @@ class TermIconButton extends StatelessWidget {
   final double size;
   final double iconSize;
 
-  /// 平时的图标颜色。
-  final Color color;
+  /// 平时的图标颜色；不给就是普通图标色，悬停时变成正文色。
+  final Color? color;
 
-  /// 悬停时的图标颜色；不给的话普通灰图标变成正文色，有颜色的保持原色。
+  /// 悬停时的图标颜色；不给的话普通图标变成正文色，有颜色的保持原色。
   final Color? hoverColor;
 
   @override
@@ -322,11 +339,10 @@ class TermIconButton extends StatelessWidget {
               states.contains(WidgetState.hovered) ||
               states.contains(WidgetState.pressed);
           final Color fg = disabled
-              ? AppTheme.text3
+              ? context.colors.text3
               : active
-              ? (hoverColor ??
-                    (color == AppTheme.text2 ? AppTheme.text : color))
-              : color;
+              ? (hoverColor ?? color ?? context.colors.text)
+              : color ?? context.colors.text2;
           return AnimatedContainer(
             duration: Motion.fast,
             curve: Motion.curve,
@@ -334,9 +350,9 @@ class TermIconButton extends StatelessWidget {
             height: size,
             decoration: BoxDecoration(
               color: states.contains(WidgetState.pressed)
-                  ? AppTheme.pressTint
+                  ? context.colors.pressTint
                   : active
-                  ? AppTheme.hoverTint
+                  ? context.colors.hoverTint
                   : Colors.transparent,
               borderRadius: AppTheme.corners,
             ),
@@ -367,14 +383,37 @@ Future<T?> showTermDialog<T>({
     context: context,
     barrierDismissible: barrierDismissible,
     barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-    barrierColor: AppTheme.scrim,
+    // 遮罩由 [_Scrim] 画：交给路由的颜色在弹出那一刻就定死了，系统切换深浅不会跟着变
+    barrierColor: Colors.transparent,
     transitionDuration: Motion.medium,
     pageBuilder: (context, animation, secondaryAnimation) => SafeArea(
       child: _DialogPage(dismissible: barrierDismissible, builder: builder),
     ),
-    transitionBuilder: (context, animation, secondaryAnimation, child) =>
+    transitionBuilder: (context, animation, secondaryAnimation, child) => Stack(
+      fit: StackFit.expand,
+      children: [
+        _Scrim(animation: animation),
         TermPopTransition(animation: animation, child: child),
+      ],
+    ),
   );
+}
+
+/// 对话框后面的遮罩，随对话框淡入淡出。
+class _Scrim extends StatelessWidget {
+  const _Scrim({required this.animation});
+
+  final Animation<double> animation;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: FadeTransition(
+        opacity: CurveTween(curve: Curves.ease).animate(animation),
+        child: ColoredBox(color: context.colors.scrim),
+      ),
+    );
+  }
 }
 
 /// 给对话框垫一个透明的 Scaffold：对话框开着时，提示显示在它上面，不被遮罩压暗。

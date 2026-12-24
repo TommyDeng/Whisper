@@ -246,8 +246,8 @@ class _PairingPageState extends State<PairingPage> {
         TextField(
           controller: _nameController,
           maxLength: 64,
-          style: const TextStyle(color: AppTheme.text, fontSize: 14),
-          decoration: InputDecoration(
+          style: TextStyle(color: context.colors.text, fontSize: 14),
+          decoration: const InputDecoration(
             hintText: '配对时显示给对方（可留空）',
             counterText: '',
             isDense: true,
@@ -270,7 +270,7 @@ class _PairingPageState extends State<PairingPage> {
               child: TextField(
                 controller: _codeController,
                 focusNode: _codeFocus,
-                style: AppTheme.mono(color: AppTheme.text, size: 13.5),
+                style: AppTheme.mono(color: context.colors.text, size: 13.5),
                 decoration: InputDecoration(
                   hintText: '对方发来的邀请码',
                   isDense: true,
@@ -317,8 +317,8 @@ class _PairingPageState extends State<PairingPage> {
         padding: EdgeInsets.only(top: first ? 0 : top, bottom: 8),
         child: Text(
           title,
-          style: const TextStyle(
-            color: AppTheme.text2,
+          style: TextStyle(
+            color: context.colors.text2,
             fontSize: 12,
             fontWeight: FontWeight.w500,
           ),
@@ -332,7 +332,7 @@ class _PairingPageState extends State<PairingPage> {
       margin: const EdgeInsets.only(bottom: 20),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: AppTheme.raised,
+        color: context.colors.raised,
         borderRadius: AppTheme.cardCorners,
       ),
       child: Column(
@@ -346,16 +346,19 @@ class _PairingPageState extends State<PairingPage> {
                   children: [
                     Text(
                       '$name 请求添加你',
-                      style: const TextStyle(
-                        color: AppTheme.text,
+                      style: TextStyle(
+                        color: context.colors.text,
                         fontSize: 15,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
                     const SizedBox(height: 2),
-                    const Text(
+                    Text(
                       '安全码（和对方屏幕上的核对一致再批准）：',
-                      style: TextStyle(color: AppTheme.text2, fontSize: 12),
+                      style: TextStyle(
+                        color: context.colors.text2,
+                        fontSize: 12,
+                      ),
                     ),
                   ],
                 ),
@@ -367,7 +370,7 @@ class _PairingPageState extends State<PairingPage> {
             formatSafetyCode(request.safetyCode),
             textAlign: TextAlign.center,
             style: AppTheme.mono(
-              color: AppTheme.amber,
+              color: context.colors.amber,
               size: 15,
               weight: FontWeight.w600,
               letterSpacing: 1.5,
@@ -415,18 +418,18 @@ class _PairingPageState extends State<PairingPage> {
     return Container(
       margin: const EdgeInsets.only(top: 12),
       padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-      decoration: const BoxDecoration(
-        color: AppTheme.raised,
+      decoration: BoxDecoration(
+        color: context.colors.raised,
         borderRadius: AppTheme.cardCorners,
       ),
       child: Row(
         children: [
-          const BusySpinner(size: 14, color: AppTheme.text2),
+          BusySpinner(size: 14, color: context.colors.text2),
           const SizedBox(width: 12),
           Expanded(
             child: Text(
               text,
-              style: const TextStyle(fontSize: 13.5, color: AppTheme.text),
+              style: TextStyle(fontSize: 13.5, color: context.colors.text),
             ),
           ),
           BusyAction(
@@ -458,14 +461,14 @@ class _PairingPageState extends State<PairingPage> {
             data: code,
             size: _qrSize,
             padding: const EdgeInsets.all(10),
-            backgroundColor: AppTheme.textBright,
+            backgroundColor: AppColors.qrBackground,
             eyeStyle: const QrEyeStyle(
               eyeShape: QrEyeShape.square,
-              color: AppTheme.bg,
+              color: AppColors.qrForeground,
             ),
             dataModuleStyle: const QrDataModuleStyle(
               dataModuleShape: QrDataModuleShape.square,
-              color: AppTheme.bg,
+              color: AppColors.qrForeground,
             ),
           ),
         ),
@@ -477,8 +480,8 @@ class _PairingPageState extends State<PairingPage> {
   static const double _qrSize = 164;
 
   /// 邀请码文本的样式；生成前用同样长度的占位文字撑住高度，生成后对话框不跳。
-  static final TextStyle _codeStyle = AppTheme.mono(
-    color: AppTheme.text,
+  TextStyle get _codeStyle => AppTheme.mono(
+    color: context.colors.text,
     size: 12.5,
     weight: FontWeight.w500,
     height: 1.5,
@@ -502,10 +505,13 @@ class _PairingPageState extends State<PairingPage> {
               child: _refused
                   ? Text(
                       '还不能发邀请',
-                      style: TextStyle(color: AppTheme.text2, fontSize: 14),
+                      style: TextStyle(
+                        color: context.colors.text2,
+                        fontSize: 14,
+                      ),
                     )
                   : _invitationError == null
-                  ? const BusySpinner(size: 24, color: AppTheme.text2)
+                  ? BusySpinner(size: 24, color: context.colors.text2)
                   : BusyAction(
                       onRun: _loadInvitation,
                       builder: (context, onPressed, busy) => TextButton(
@@ -524,8 +530,8 @@ class _PairingPageState extends State<PairingPage> {
       children: [
         Container(
           padding: const EdgeInsets.all(16),
-          decoration: const BoxDecoration(
-            color: AppTheme.field,
+          decoration: BoxDecoration(
+            color: context.colors.field,
             borderRadius: AppTheme.cardCorners,
           ),
           child: Column(
@@ -561,8 +567,8 @@ class _PairingPageState extends State<PairingPage> {
                     : '正在连接中继，连上后对方才能使用…',
                 style: TextStyle(
                   color: code == null || registered
-                      ? AppTheme.text2
-                      : AppTheme.amber,
+                      ? context.colors.text2
+                      : context.colors.amber,
                   fontSize: 12,
                 ),
               ),
