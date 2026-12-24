@@ -24,6 +24,46 @@
 | ZeroTier | 仅传输加速，**不是**安全边界；无论路径如何，E2EE 始终开启 |
 | 密码学 | X25519、Ed25519、XChaCha20-Poly1305 |
 
+## Windows 启动程序（`windows/runner/`）
+
+### 界面线程和窗口线程分开
+
+启动时设 `UIThreadPolicy::RunOnSeparateThread`。Flutter 3.29 起默认把 Dart 界面代码和窗口消息放在同一个线程，
+于是互相拖累：系统文件选择窗口开着、同步的剪贴板或音频调用没返回时，界面整个停住；反过来界面忙时窗口拖不动。
+
+分开之后插件要能接受“Dart 不在平台线程上”。2026-12-24 按 `pubspec.lock` 里的版本逐个看过源码：
+
+| 插件 | 结论 |
+|---|---|
+| flutter_webrtc 1.6.3 | Dart 侧没有 FFI；原生结果经它自己的消息窗口（`TaskRunnerWindows`）转回平台线程；视频渲染有锁 |
+| super_native_extensions 0.8.24、irondash_engine_context 0.5.5 | 对象在平台线程创建，Dart 经消息通道投递过去，本来就按两个线程设计；仅有的两个 FFI 读写函数有互斥锁 |
+| window_manager、tray_manager、screen_retriever、url_launcher | 只用平台通道 |
+| file_selector_windows | 在平台线程开模态窗口，分开后界面不再跟着停 |
+| audioplayers_windows | 自己切到另外的线程播放 |
+| flutter_secure_storage_windows、path_provider_windows、package_info_plus | FFI 只调用与线程无关的系统函数 |
+
+平台通道的回调在两种方式下都在平台线程上。引擎启动时会打一条警告，说这个选项以后会去掉，所以**升级 Flutter 时要复查**；
+新增或升级带原生代码的插件时，也要确认它不依赖“Dart 就在平台线程上”。Linux 没有改（这台电脑验证不了）。
+
+### 不带管理员权限运行
+
+带着管理员权限时，资源管理器里的文件拖不进来，从普通程序里也粘贴不了。启动时（占单实例锁、读任何数据之前）发现
+自己是经 UAC 提升的，就请资源管理器用普通权限重新打开，参数照带，另加 `--unelevated`。
+
+- 有 `--unelevated` 就不再试，所以最多重启一次。
+- 新进程 5 秒内没占上单实例锁就当没成，自己照常运行；任何一步系统调用失败也一样。
+- 不换的情况：关掉了 UAC 或用内置管理员账户登录（没有普通权限可换）；已经有实例在跑（只把它请到前台）；
+  调试版本；设了 `WHISPER_*` 环境变量（新进程拿不到）。
+- 单实例锁打不开（`ERROR_ACCESS_DENIED`）也算已有实例在跑，免得两个实例同时读写一份数据。
+
+### 记住窗口
+
+大小、位置和是否最大化存在注册表 `HKCU\Software\TommyDeng\Whisper` 的 `WindowPlacement`，由原生层在创建窗口之前读，
+所以窗口一出现就在原处。没放进加密数据库，是因为那时数据库还没打开。原来的显示器不在了、或者标题栏已经够不着，就居中；
+显示器缩放变了按比例换算；全屏看图时的大小不记。最小 480×560。
+
+Linux 只记大小和是否最大化（应用数据目录下的 `window.json`），位置由窗口管理器决定：Wayland 不让程序知道自己在哪。
+
 ## 发布与仓库
 
 | 决策 | 内容 |

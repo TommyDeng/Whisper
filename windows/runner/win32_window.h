@@ -12,31 +12,18 @@
 // rendering and input handling
 class Win32Window {
  public:
-  struct Point {
-    unsigned int x;
-    unsigned int y;
-    Point(unsigned int x, unsigned int y) : x(x), y(y) {}
-  };
-
-  struct Size {
-    unsigned int width;
-    unsigned int height;
-    Size(unsigned int width, unsigned int height)
-        : width(width), height(height) {}
-  };
-
   Win32Window();
   virtual ~Win32Window();
 
-  // Creates a win32 window with |title| that is positioned and sized using
-  // |origin| and |size|. New windows are created on the default monitor. Window
-  // sizes are specified to the OS in physical pixels, hence to ensure a
-  // consistent size this function will scale the inputted width and height as
-  // as appropriate for the default monitor. The window is invisible until
-  // |Show| is called. Returns true if the window was created successfully.
-  bool Create(const std::wstring& title, const Point& origin, const Size& size);
+  // Creates a win32 window with |title| at |bounds|, in physical pixels and
+  // screen coordinates. If |maximized|, the window starts maximized on the
+  // monitor that |bounds| is on, and |bounds| is where it goes when restored.
+  // The window is invisible until |Show| is called. Returns true if the window
+  // was created successfully.
+  bool Create(const std::wstring& title, const RECT& bounds, bool maximized);
 
-  // Show the current window. Returns true if the window was successfully shown.
+  // Show the current window, maximized if it was created that way. Returns true
+  // if the window was successfully shown.
   bool Show();
 
   // Release OS resources associated with window.
