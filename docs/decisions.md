@@ -28,7 +28,7 @@
 
 ### 界面线程和窗口线程分开
 
-启动时设 `UIThreadPolicy::RunOnSeparateThread`。Flutter 3.29 起默认把 Dart 界面代码和窗口消息放在同一个线程，
+启动时设 `UIThreadPolicy::RunOnSeparateThread`。现在用的 Flutter 默认把 Dart 界面代码和窗口消息放在同一个线程，
 于是互相拖累：系统文件选择窗口开着、同步的剪贴板或音频调用没返回时，界面整个停住；反过来界面忙时窗口拖不动。
 
 分开之后插件要能接受“Dart 不在平台线程上”。2026-12-24 按 `pubspec.lock` 里的版本逐个看过源码：

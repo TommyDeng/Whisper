@@ -5,9 +5,12 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import 'app_config.dart';
 import 'call/call_audio.dart';
@@ -16,6 +19,7 @@ import 'call/call_transport.dart';
 import 'call/webrtc_call_media.dart';
 import 'contact/contact.dart';
 import 'desktop/app_window.dart';
+import 'desktop/error_log.dart';
 import 'files/file_direct_link.dart';
 import 'files/file_direct_service.dart';
 import 'files/file_direct_transport.dart';
@@ -68,6 +72,13 @@ class AppServices {
   late final UpdateChecker updates = UpdateChecker(
     latestVersion: () => GithubAppUpdater.forPlatform().latestVersion(),
     currentVersion: () async => (await PackageInfo.fromPlatform()).version,
+  );
+
+  /// 没被接住的错误，写在本机的日志文件里。
+  late final ErrorLog errorLog = ErrorLog(
+    directory: () async =>
+        Directory(p.join((await getApplicationSupportDirectory()).path, 'logs')),
+    version: () async => (await PackageInfo.fromPlatform()).version,
   );
 
   /// 当前窗口和打开的会话，供来信提示音使用。
@@ -251,6 +262,7 @@ class AppServices {
     await chatImages.clear();
     await AppDatabase.destroy();
     await identityManager.reset();
+    await errorLog.clear();
     _starting = null;
     await start();
   }
