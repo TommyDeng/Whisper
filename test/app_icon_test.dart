@@ -17,6 +17,16 @@ void main() {
     return data!.getUint8((px + (x * image.width).floor()) * 4 + 3);
   }
 
+  /// 普通图标四个角透明，正中不透明。16 px 的海螺尖会扫到角上的像素，
+  /// 留一点点（不到 16/255）看不出来。
+  Future<void> expectPlain(ui.Image image, String reason) async {
+    for (final (x, y) in [(0.0, 0.0), (.999, 0.0), (0.0, .999), (.999, .999)]) {
+      final alpha = await alphaAt(image, x, y);
+      expect(alpha, lessThan(16), reason: '$reason 角 ($x, $y)');
+    }
+    expect(await alphaAt(image, .5, .5), 255, reason: '$reason 正中');
+  }
+
   for (final path in [
     'assets/icons/app_icon.ico',
     'assets/icons/app_icon_unread.ico',
@@ -38,9 +48,10 @@ void main() {
             Uint8List.sublistView(bytes, offset, offset + length),
           );
           expect((image.width, image.height), (side, side));
-          // 角上透明，气泡中间偏左下（离未读红点远）不透明
+          // 角上透明，图案偏左下的地方（离未读红点远）不透明
           expect(await alphaAt(image, 0, 0), lessThan(128));
           expect(await alphaAt(image, .3, .6), 255);
+          if (!path.contains('unread')) await expectPlain(image, '$path $side');
           sizes.add(side);
         }
         expect(sizes, [16, 20, 24, 32, 40, 48, 64, 128, 256]);
@@ -57,6 +68,7 @@ void main() {
       ]) {
         final image = await decode(File(path).readAsBytesSync());
         expect((image.width, image.height), (256, 256), reason: path);
+        if (!path.contains('unread')) await expectPlain(image, path);
       }
     });
   });

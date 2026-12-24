@@ -165,4 +165,4 @@
 - 图片：内联显示，点开大图，右键复制 / 另存。
 - 视频（mp4、mov、webm、mkv 等）：下载到本机后画成 16:9 的视频卡片，点了用系统播放器打开，右键可以播放或打开所在位置。**不做内嵌播放**：桌面端内嵌播放要引入 libmpv 一类的原生依赖，所有者如需要再单独做。
 
-**图标**：蓝色圆角方块 + 白色气泡，气泡里三个由大到小的点；有未读时右上角一个红点，外面一圈透明。24px 及以下用没有点的简化版，托盘里看得清。由 `tool/generate_app_icons.dart` 生成，改图标改这个脚本再跑一遍：`flutter test tool/generate_app_icons.dart`。
+**图标**：两只绿色海螺抱成一个圆，四周透明；有未读时右上角一个红点，外面一圈挖空成透明。`tool/generate_app_icons.dart` 从源图 `tool/app_icon_source.png` 缩出各个尺寸，24px 及以下裁得紧一点，64px 及以下轻微锐化，托盘里看得清。改图标就换源图，再跑一遍：`flutter test tool/generate_app_icons.dart`。
