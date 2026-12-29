@@ -58,6 +58,8 @@ class WebRtcCallMedia implements CallMedia {
   /// 电平定时器每 200ms 一拍，每 5 拍（1 秒）核对一次通话路径。
   static const _pathCheckEveryTicks = 5;
   bool _muted = false;
+  MediaStreamTrack? _remoteTrack;
+  double _remoteVolume = 1;
   bool _closed = false;
 
   /// [close] 被调用时完成，让 [_open] 不再等中继凭据。
@@ -183,6 +185,22 @@ class WebRtcCallMedia implements CallMedia {
   }
 
   @override
+  void setRemoteVolume(double volume) {
+    _remoteVolume = volume;
+    unawaited(_applyRemoteVolume());
+  }
+
+  Future<void> _applyRemoteVolume() async {
+    final track = _remoteTrack;
+    if (track == null || _closed) return;
+    try {
+      await Helper.setVolume(_remoteVolume, track);
+    } catch (_) {
+      // 音轨刚被释放等：保持原来的音量
+    }
+  }
+
+  @override
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
@@ -198,6 +216,7 @@ class WebRtcCallMedia implements CallMedia {
     final local = _local;
     _pc = null;
     _local = null;
+    _remoteTrack = null;
     try {
       for (final track in local?.getTracks() ?? const <MediaStreamTrack>[]) {
         await track.stop();
@@ -302,6 +321,9 @@ class WebRtcCallMedia implements CallMedia {
     pc.onTrack = (event) {
       if (event.track.kind != 'audio') return;
       event.track.enabled = true;
+      _remoteTrack = event.track;
+      // 默认就是 100%，没调过不用设
+      if (_remoteVolume != 1) unawaited(_applyRemoteVolume());
       unawaited(_attachRemoteTrack(event));
     };
 

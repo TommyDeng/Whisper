@@ -309,7 +309,6 @@ Widget _callBars() {
       endReason: phase == CallPhase.ended ? CallEndReason.values.first : null,
     ),
     path: IcePathType.lan,
-    micLevel: .6,
     showDetails: details,
     onToggleDetails: () {},
     audioStats: const CallAudioStats(

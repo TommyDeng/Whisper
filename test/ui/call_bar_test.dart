@@ -56,7 +56,6 @@ void main() {
                   connectedAt: DateTime(2026, 1, 1, 12),
                 ),
                 path: IcePathType.lan,
-                micLevel: 0.5,
                 now: now,
               ),
               const Expanded(
@@ -75,8 +74,10 @@ void main() {
     expect(find.text('00:30'), findsOneWidget);
     expect(find.text('端到端加密 · 局域网直连'), findsOneWidget);
     expect(find.text('挂断'), findsOneWidget);
-    expect(find.text('静音'), findsOneWidget);
-    expect(find.byType(MicLevelBar), findsOneWidget);
+    // 电平和静音收在“音量”面板里，条上没有
+    expect(find.text('音量'), findsOneWidget);
+    expect(find.text('静音'), findsNothing);
+    expect(find.byType(AudioLevelBar), findsNothing);
 
     await tester.enterText(find.byKey(inputKey), '通话时也能发消息');
     expect(find.text('通话时也能发消息'), findsOneWidget);
@@ -97,7 +98,6 @@ void main() {
                   contact: _contact(),
                 ),
                 path: null,
-                micLevel: 0,
               ),
               const Expanded(child: TextField(key: inputKey)),
             ],
@@ -132,7 +132,6 @@ void main() {
                       connectedAt: DateTime(2026, 1, 1, 12),
                     ),
                     path: IcePathType.lan,
-                    micLevel: 0.5,
                     now: DateTime(2026, 1, 1, 12, 0, 30),
                   ),
                 ],
@@ -163,7 +162,6 @@ void main() {
               connectedAt: DateTime(2026, 1, 1, 12),
             ),
             path: IcePathType.lan,
-            micLevel: 0,
             now: DateTime(2026, 1, 1, 12, 12, 5),
           ),
         ),
@@ -189,7 +187,6 @@ void main() {
             connectedAt: DateTime(2026, 1, 1, 12),
           ),
           path: IcePathType.lan,
-          micLevel: 0,
           audioStats: stats,
           showDetails: showDetails,
           onToggleDetails: () {},
@@ -210,5 +207,40 @@ void main() {
     // 还没选定设备时不显示这一行
     await tester.pumpWidget(bar(const CallAudioStats()));
     expect(find.textContaining('播放设备'), findsNothing);
+  });
+
+  testWidgets('“音量”图标不点开也看得出闭麦或给对方静音，闭麦优先', (tester) async {
+    Future<Icon> icon(CallSnapshot snapshot) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.dark,
+          home: Scaffold(
+            body: CallBar(calls: calls, snapshot: snapshot, path: null),
+          ),
+        ),
+      );
+      return tester.widget<Icon>(
+        find.descendant(
+          of: find.widgetWithText(TextButton, '音量'),
+          matching: find.byType(Icon),
+        ),
+      );
+    }
+
+    final base = CallSnapshot(phase: CallPhase.active, contact: _contact());
+    final amber = AppColors.dark.amber;
+    final cases = [
+      (base, Icons.volume_up, null),
+      (base.copyWith(micVolume: 0.5, peerVolume: 0.5), Icons.volume_up, null),
+      (base.copyWith(muted: true), Icons.mic_off, amber),
+      (base.copyWith(micVolume: 0), Icons.mic_off, amber),
+      (base.copyWith(peerMuted: true), Icons.volume_off, amber),
+      (base.copyWith(peerVolume: 0), Icons.volume_off, amber),
+      (base.copyWith(muted: true, peerMuted: true), Icons.mic_off, amber),
+    ];
+    for (final (snapshot, expected, color) in cases) {
+      final shown = await icon(snapshot);
+      expect((shown.icon, shown.color), (expected, color));
+    }
   });
 }

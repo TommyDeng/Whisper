@@ -57,6 +57,17 @@ void main() {
     final end = CallSignal.decode('{"k":"end","call":"c1","reason":"whatever","extra":1}')!;
     expect(end.reason, 'whatever');
   });
+  test('volume 编解码往返；不是 0–100 的整数返回 null', () {
+    for (final volume in [0, 50, 100]) {
+      final signal = CallSignal.decode(CallSignal.volume('c1', volume).encode())!;
+      expect((signal.kind, signal.callId, signal.volume), (CallSignal.kindVolume, 'c1', volume));
+    }
+    for (final bad in ['-1', '101', '50.5', '"50"', 'null']) {
+      expect(CallSignal.decode('{"k":"volume","call":"c1","vol":$bad}'), isNull, reason: bad);
+    }
+    expect(CallSignal.decode('{"k":"volume","call":"c1"}'), isNull);
+  });
+
   group('通话中重连的信令', () {
     test('reoffer / reanswer / restart 编解码往返', () {
       final reoffer = CallSignal.decode(const CallSignal.reoffer('c1', 'sdp-o', 2).encode())!;
