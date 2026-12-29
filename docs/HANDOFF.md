@@ -1,4 +1,4 @@
-# 交接说明（2026-12-24，1.1.0）
+# 交接说明（2026-12-29，1.2.0）
 
 给接手的 Agent。先读根目录的 `CLAUDE.md`（工作方式和检查命令），再读这份。
 
@@ -47,6 +47,12 @@
 - 开机自启动带 `--hidden`：两个 runner 看到它就不在第一帧显示窗口，只留托盘。Linux 用最小工程实测过（Dart 照常启动、`isVisible` 为 false、之后 `show()` 正常）。启动时会把旧版本写的启动项重写一遍（`refreshAutostart`）。
 - 自动更新（`lib/update/`）：启动 30 秒后、之后每天一次，以及「关于」打开时，请求 `releases/latest` 的跳转地址得到最新版本号；有新版本时显示「更新客户端」。下载前先用内置的发布公钥（`kReleasePublicKey`）校验 `SHA256SUMS.asc`，再核对安装包哈希，任何一步不过都不安装。Windows 安装器版：脱离进程的批处理静默跑安装器再启动；deb：`pkexec apt-get install`；AppImage：替换 `$APPIMAGE`；便携包只给下载链接。对真实的 v1.0.5 Release 跑通过“查版本、下载、验签、验哈希”，安装和重启这一步没有实测。**换发布密钥或改安装包文件名时要同步改 `lib/update/`**，否则老客户端会拒绝更新。
 
+1.2.0（`1.2.0+20`，2026-12-29，PR #64）：通话里能调麦克风和对方的音量，能给对方静音。没有改数据库结构，也没有改 `worker/`。
+
+- 通话条只留“音量”和“挂断”，电平、静音和 0–100% 滑块在“音量”面板里；音量和静音只管这一通，不保存。
+- 新增 `volume` 信令，规则见 `docs/call-signaling.md` 的“音量”。**桌面端对本端音轨调 `Helper.setVolume` 不起作用**，所以麦克风音量由对方播放时乘上；对方是 1.1.0 或更早版本时调 1–99% 没有效果。
+- 所有者用真实通话试过，没有问题。
+
 1.1.0（`1.1.0+19`，2026-12-24，PR #59–#62）：界面和操作的一轮大改，要求和验收见 `docs/ux-round-2026-12.md`。没有改数据库结构、消息和信令格式，也没有改 `worker/`。
 
 - 聊天和文件（#59）：拖进来、粘贴、选的文件先放在输入框上方，按回车再发；输入框能写多行；图片铺满窗口查看。
@@ -83,7 +89,7 @@
 
 里程碑 5 的打包与发布流程已在 `main`。打 `v*` 标签即可由 GitHub Actions 构建 Linux（deb / AppImage / tar.gz）和 Windows（未签名安装器 + 便携 zip），生成 `SHA256SUMS` 和 `SHA256SUMS.asc` 并创建 GitHub Release。步骤见 `docs/release.md`。不要由 Agent 打 tag 或创建 Release。
 
-检查基线（2026-12-24）：`flutter analyze --no-fatal-infos lib test` 通过；`flutter test` 在 CI（Linux）上 797 个全过，在 Windows 上有 3 个已知失败（Linux 自启动目录、FileReceiver 续传、AppImage 替换），以 CI 为准。`worker/` 若未改则不必重跑。
+检查基线（2026-12-29）：`flutter analyze --no-fatal-infos lib test` 通过；`flutter test` 在 CI（Linux）上 811 个全过，在 Windows 上有 3 个已知失败（Linux 自启动目录、FileReceiver 续传、AppImage 替换），以 CI 为准。`worker/` 若未改则不必重跑。
 
 ## 之后的事
 
