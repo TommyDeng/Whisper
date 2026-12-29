@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../app_services.dart';
@@ -285,6 +286,19 @@ class _CallShellState extends State<CallShell>
     skipTraversal: true,
   );
 
+  /// 音量面板浮在页面上面，不在通话条的子树里，单独记它的焦点。
+  final _panelFocus = FocusNode(
+    debugLabel: 'CallVolumePanel',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
+  final _volumeButtonFocus = FocusNode(debugLabel: 'CallVolumeButton');
+
+  /// 让音量面板贴在“音量”按钮下面。
+  final _volumeLink = LayerLink();
+
+  bool get _focusInside => _barFocus.hasFocus || _panelFocus.hasFocus;
+
   /// 通话条以外最后一个有焦点的控件；收起时焦点在通话条里就还给它。
   FocusNode? _focusOutside;
 
@@ -296,6 +310,16 @@ class _CallShellState extends State<CallShell>
   /// 收起的过程中通话已经没了，条上继续显示收起前最后的样子。
   late CallSnapshot _shown = widget.snapshot;
   bool _showDetails = false;
+  bool _showVolume = false;
+
+  void _toggleVolume() =>
+      _showVolume ? _closeVolume() : setState(() => _showVolume = true);
+
+  void _closeVolume() {
+    if (!_showVolume) return;
+    if (_panelFocus.hasFocus) _returnFocus();
+    setState(() => _showVolume = false);
+  }
 
   @override
   void initState() {
@@ -310,12 +334,12 @@ class _CallShellState extends State<CallShell>
   }
 
   void _onFocusMoved() {
-    if (!_barFocus.hasFocus) _focusOutside = FocusManager.instance.primaryFocus;
+    if (!_focusInside) _focusOutside = FocusManager.instance.primaryFocus;
   }
 
   void _returnFocus() {
     final node = _focusOutside;
-    if (!_barFocus.hasFocus || node == null) return;
+    if (!_focusInside || node == null) return;
     // 等这一帧画完：通话条先变成不可聚焦，之后再要焦点才不会被它顶掉。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (node.context?.mounted ?? false) node.requestFocus();
@@ -329,14 +353,22 @@ class _CallShellState extends State<CallShell>
   bool _crossFocus({required bool forward}) {
     final current = FocusManager.instance.primaryFocus;
     if (current == null || !callBarVisible(widget.snapshot)) return false;
-    // 通话条的按钮都在一行里，从左到右。
+    // 通话条的按钮都在一行里，从左到右；打开的音量面板接在“音量”按钮后面。
     final buttons = _barFocus.traversalDescendants.toList()
       ..sort((a, b) => a.rect.left.compareTo(b.rect.left));
     if (buttons.isEmpty) return false;
+    final panel = _panelFocus.traversalDescendants.toList()
+      ..sort((a, b) => a.rect.center.dy.compareTo(b.rect.center.dy));
+    buttons.insertAll(buttons.indexOf(_volumeButtonFocus) + 1, panel);
 
-    final inBar = _barFocus.hasFocus;
+    final inBar = _focusInside;
     if (inBar && current != (forward ? buttons.last : buttons.first)) {
-      return false;
+      final index = buttons.indexOf(current);
+      if (index < 0) return false;
+      FocusTraversalPolicy.defaultTraversalRequestFocusCallback(
+        buttons[index + (forward ? 1 : -1)],
+      );
+      return true;
     }
     final page = (inBar ? _focusOutside : current)?.nearestScope;
     final pageContext = page?.context;
@@ -368,6 +400,11 @@ class _CallShellState extends State<CallShell>
     final visible = callBarVisible(widget.snapshot);
     if (visible) {
       if (widget.snapshot.callId != _shown.callId) _showDetails = false;
+      if (widget.snapshot.callId != _shown.callId ||
+          !_canAdjustVolume(widget.snapshot)) {
+        if (_panelFocus.hasFocus) _returnFocus();
+        _showVolume = false;
+      }
       _shown = widget.snapshot;
       // 从第一步开始放，不从 0 开始：点下去的下一帧就要看得见。
       if (!_slide.isForwardOrCompleted) {
@@ -375,6 +412,7 @@ class _CallShellState extends State<CallShell>
       }
     } else if (_slide.isForwardOrCompleted) {
       _returnFocus();
+      _showVolume = false;
       _slide.reverse();
     }
   }
@@ -385,6 +423,8 @@ class _CallShellState extends State<CallShell>
     _curve.dispose();
     _slide.dispose();
     _barFocus.dispose();
+    _panelFocus.dispose();
+    _volumeButtonFocus.dispose();
     super.dispose();
   }
 
@@ -407,6 +447,7 @@ class _CallShellState extends State<CallShell>
               Expanded(child: widget.child),
             ],
           ),
+          if (visible && _showVolume) _volumePanel(),
           _hiddenRenderer(widget.remoteRenderer, left: 0),
           _hiddenRenderer(widget.localRenderer, left: 1),
         ],
@@ -421,6 +462,7 @@ class _CallShellState extends State<CallShell>
       child: Focus(
         focusNode: _barFocus,
         includeSemantics: false,
+        onKeyEvent: _closeOnEscape,
         descendantsAreFocusable: visible,
         child: IgnorePointer(
           ignoring: !visible,
@@ -428,14 +470,57 @@ class _CallShellState extends State<CallShell>
             calls: widget.calls,
             snapshot: _shown,
             path: widget.path,
-            micLevel: widget.micLevel,
             audioStats: widget.audioStats,
             showDetails: _showDetails,
             onToggleDetails: () => setState(() => _showDetails = !_showDetails),
+            onToggleVolume: _toggleVolume,
+            volumeFocusNode: _volumeButtonFocus,
+            volumeLink: _volumeLink,
           ),
         ),
       ),
     );
+  }
+
+  Widget _volumePanel() {
+    return Positioned(
+      width: CallVolumePanel.width,
+      child: CompositedTransformFollower(
+        link: _volumeLink,
+        showWhenUnlinked: false,
+        targetAnchor: Alignment.bottomRight,
+        followerAnchor: Alignment.topRight,
+        offset: const Offset(0, 8),
+        // 点面板不算点在输入框外面，和通话条一样。
+        child: TextFieldTapRegion(
+          child: TapRegion(
+            groupId: CallVolumePanel,
+            onTapOutside: (_) => _closeVolume(),
+            child: Focus(
+              focusNode: _panelFocus,
+              includeSemantics: false,
+              onKeyEvent: _closeOnEscape,
+              child: CallVolumePanel(
+                calls: widget.calls,
+                snapshot: widget.snapshot,
+                micLevel: widget.micLevel,
+                peerLevel: widget.audioStats.remoteLevel ?? 0,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  KeyEventResult _closeOnEscape(FocusNode node, KeyEvent event) {
+    if (!_showVolume ||
+        event is! KeyDownEvent ||
+        event.logicalKey != LogicalKeyboardKey.escape) {
+      return KeyEventResult.ignored;
+    }
+    _closeVolume();
+    return KeyEventResult.handled;
   }
 
   Widget _hiddenRenderer(RTCVideoRenderer? renderer, {required double left}) {
@@ -471,26 +556,25 @@ class _PreviousFocus extends PreviousFocusAction {
   bool invoke(PreviousFocusIntent intent) => cross() || super.invoke(intent);
 }
 
-/// 窗口顶部的通话条：状态、计时、麦克风电平、静音和挂断；来电则是接听/拒接横幅。
+/// 窗口顶部的通话条：状态、计时、音量和挂断；来电则是接听/拒接横幅。
 class CallBar extends StatelessWidget {
   const CallBar({
     super.key,
     required this.calls,
     required this.snapshot,
     required this.path,
-    required this.micLevel,
     this.audioStats = const CallAudioStats(),
     this.showDetails = false,
     this.onToggleDetails,
+    this.onToggleVolume,
+    this.volumeFocusNode,
+    this.volumeLink,
     this.now,
   });
 
   final CallService calls;
   final CallSnapshot snapshot;
   final IcePathType? path;
-
-  /// 本端麦克风电平，0.0–1.0。静音或尚无采集时为 0。
-  final double micLevel;
 
   /// 收发字节、电平和播放设备，展开“详情”才显示，供两端对照。
   final CallAudioStats audioStats;
@@ -499,10 +583,15 @@ class CallBar extends StatelessWidget {
   final bool showDetails;
   final VoidCallback? onToggleDetails;
 
+  /// 打开或收起音量面板。面板由 [CallShell] 画在 [volumeLink] 标出的按钮下面。
+  final VoidCallback? onToggleVolume;
+  final FocusNode? volumeFocusNode;
+  final LayerLink? volumeLink;
+
   /// 用来算通话时长；为空则取当前时间。测试可传入固定值。
   final DateTime? now;
 
-  /// 窄于这个宽度就不显示麦克风电平，线路也写得短一点，把地方让给名字和状态。
+  /// 窄于这个宽度线路就写得短一点，把地方让给名字和状态。
   static const _roomyWidth = 560.0;
 
   @override
@@ -616,10 +705,6 @@ class CallBar extends StatelessWidget {
                   ],
                 ),
               ),
-              if (_showMicLevel(snapshot) && roomy) ...[
-                const SizedBox(width: 8),
-                MicLevelBar(level: snapshot.muted ? 0 : micLevel),
-              ],
               const SizedBox(width: 12),
               ..._actions(context),
             ],
@@ -653,6 +738,30 @@ class CallBar extends StatelessWidget {
     );
   }
 
+  Widget _volumeButton(BuildContext context) {
+    final silent = snapshot.micSilent || snapshot.peerSilent;
+    final button = _BarButton(
+      label: '音量',
+      // 不点开也要看得出对方听不到你，或你听不到对方；闭麦更要紧，排在前面。
+      icon: snapshot.micSilent
+          ? Icons.mic_off
+          : snapshot.peerSilent
+          ? Icons.volume_off
+          : Icons.volume_up,
+      style: context.colors.secondaryButton,
+      iconColor: silent ? context.colors.amber : null,
+      focusNode: volumeFocusNode,
+      onPressed: onToggleVolume,
+    );
+    final link = volumeLink;
+    return TapRegion(
+      groupId: CallVolumePanel,
+      child: link == null
+          ? button
+          : CompositedTransformTarget(link: link, child: button),
+    );
+  }
+
   List<Widget> _actions(BuildContext context) {
     switch (snapshot.phase) {
       case CallPhase.incoming:
@@ -675,14 +784,7 @@ class CallBar extends StatelessWidget {
       case CallPhase.connecting:
       case CallPhase.active:
         return [
-          _BarButton(
-            label: snapshot.muted ? '取消静音' : '静音',
-            icon: snapshot.muted ? Icons.mic_off : Icons.mic_none,
-            style: context.colors.secondaryButton,
-            // 已静音时图标变黄，提醒对方现在听不到你。
-            iconColor: snapshot.muted ? context.colors.amber : null,
-            onPressed: () => calls.setMuted(!snapshot.muted),
-          ),
+          _volumeButton(context),
           const SizedBox(width: 8),
           _BarButton(
             label: '挂断',
@@ -703,6 +805,175 @@ class CallBar extends StatelessWidget {
       case CallPhase.idle:
         return const [];
     }
+  }
+}
+
+/// “音量”按钮打开的面板：自己的麦克风和对方的声音，各有电平、静音和滑块。
+class CallVolumePanel extends StatelessWidget {
+  const CallVolumePanel({
+    super.key,
+    required this.calls,
+    required this.snapshot,
+    required this.micLevel,
+    required this.peerLevel,
+  });
+
+  static const width = 320.0;
+
+  final CallService calls;
+  final CallSnapshot snapshot;
+
+  /// 本端麦克风电平，0.0–1.0，还没乘上麦克风音量。
+  final double micLevel;
+
+  /// 实际播放出来的对方声音的电平，0.0–1.0，已经乘过音量。
+  final double peerLevel;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: context.colors.popupDecoration(),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _VolumeRow(
+                label: '麦克风',
+                level: snapshot.muted ? 0 : micLevel * snapshot.micVolume,
+                muted: snapshot.muted,
+                mutedIcon: Icons.mic_off,
+                icon: Icons.mic_none,
+                volume: snapshot.micVolume,
+                onMuted: calls.setMuted,
+                onVolume: calls.setMicVolume,
+              ),
+              const SizedBox(height: 12),
+              _VolumeRow(
+                label: '对方',
+                level: snapshot.peerSilent ? 0 : peerLevel,
+                muted: snapshot.peerMuted,
+                mutedIcon: Icons.volume_off,
+                icon: Icons.volume_up,
+                volume: snapshot.peerVolume,
+                onMuted: calls.setPeerMuted,
+                onVolume: calls.setPeerVolume,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _VolumeRow extends StatelessWidget {
+  const _VolumeRow({
+    required this.label,
+    required this.level,
+    required this.muted,
+    required this.mutedIcon,
+    required this.icon,
+    required this.volume,
+    required this.onMuted,
+    required this.onVolume,
+  });
+
+  final String label;
+  final double level;
+  final bool muted;
+  final IconData mutedIcon;
+  final IconData icon;
+  final double volume;
+  final ValueChanged<bool> onMuted;
+  final ValueChanged<double> onVolume;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    final percent = '${(volume * 100).round()}%';
+    return Column(
+      children: [
+        Row(
+          children: [
+            SizedBox(
+              width: 48,
+              child: Text(
+                label,
+                maxLines: 1,
+                style: TextStyle(color: colors.text, fontSize: 13),
+              ),
+            ),
+            Expanded(child: AudioLevelBar(level: level)),
+            const SizedBox(width: 12),
+            // 两种写法一样宽，按下去电平条不会跟着伸缩
+            SizedBox(
+              width: 112,
+              child: _BarButton(
+                label: muted ? '取消静音' : '静音',
+                icon: muted ? mutedIcon : icon,
+                style: colors.secondaryButton,
+                iconColor: muted ? colors.amber : null,
+                onPressed: () => onMuted(!muted),
+              ),
+            ),
+          ],
+        ),
+        SizedBox(
+          height: 32,
+          child: Row(
+            children: [
+              Expanded(
+                // 通话条在导航器外面，没有 Slider 要用的 Overlay，给它包一个。
+                child: Overlay.wrap(
+                  child: SliderTheme(
+                    data: SliderThemeData(
+                      trackHeight: 4,
+                      activeTrackColor: colors.accent,
+                      inactiveTrackColor: colors.border,
+                      thumbColor: colors.accent,
+                      overlayColor: colors.accentSoft,
+                      thumbShape: const RoundSliderThumbShape(
+                        enabledThumbRadius: 7,
+                        elevation: 0,
+                        pressedElevation: 0,
+                      ),
+                      overlayShape: const RoundSliderOverlayShape(
+                        overlayRadius: 14,
+                      ),
+                      showValueIndicator: ShowValueIndicator.never,
+                    ),
+                    child: Semantics(
+                      label: '$label音量',
+                      child: Slider(
+                        value: volume,
+                        semanticFormatterCallback: (_) => percent,
+                        onChanged: onVolume,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              SizedBox(
+                width: 44,
+                child: Text(
+                  percent,
+                  textAlign: TextAlign.right,
+                  maxLines: 1,
+                  style: TextStyle(
+                    color: colors.text2,
+                    fontSize: 12,
+                    fontFeatures: AppTheme.tabularFigures,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
   }
 }
 
@@ -747,12 +1018,14 @@ class _BarButton extends StatelessWidget {
     required this.onPressed,
     required this.style,
     this.iconColor,
+    this.focusNode,
   });
 
   final String label;
   final IconData icon;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
   final ButtonStyle style;
+  final FocusNode? focusNode;
 
   /// 不给就和文字一个颜色。
   final Color? iconColor;
@@ -761,6 +1034,7 @@ class _BarButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return TextButton.icon(
       style: style,
+      focusNode: focusNode,
       onPressed: onPressed,
       icon: Icon(icon, color: iconColor),
       label: Text(label),
@@ -836,15 +1110,16 @@ String callPathLabel(IcePathType path) {
   }
 }
 
-bool _showMicLevel(CallSnapshot snapshot) {
+/// 有没有“音量”可调：来电没接、已经结束时没有。
+bool _canAdjustVolume(CallSnapshot snapshot) {
   return snapshot.phase == CallPhase.outgoing ||
       snapshot.phase == CallPhase.connecting ||
       snapshot.phase == CallPhase.active;
 }
 
-/// 本端麦克风电平条，供通话界面使用；[level] 按 0.0–1.0 解读。
-class MicLevelBar extends StatelessWidget {
-  const MicLevelBar({super.key, required this.level});
+/// 电平条；[level] 按 0.0–1.0 解读，宽度由外面给。
+class AudioLevelBar extends StatelessWidget {
+  const AudioLevelBar({super.key, required this.level});
 
   final double level;
 
@@ -854,7 +1129,6 @@ class MicLevelBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final filled = (level.clamp(0.0, 1.0) * _segments).ceil();
     return SizedBox(
-      width: 56,
       height: 12,
       child: Row(
         // 不拉伸的话每一格高度是 0，整条电平条看不见。

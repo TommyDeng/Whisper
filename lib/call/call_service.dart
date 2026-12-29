@@ -62,6 +62,9 @@ abstract class CallMedia {
 
   void setMuted(bool muted);
 
+  /// 对方声音的播放音量，0.0–1.0。可以在对方的声音到来之前调用。
+  void setRemoteVolume(double volume);
+
   /// 关闭连接、释放麦克风。可以重复调用。
   Future<void> close();
 }
@@ -124,6 +127,9 @@ class CallSnapshot {
     this.isOutgoing = false,
     this.remoteRinging = false,
     this.muted = false,
+    this.micVolume = 1,
+    this.peerMuted = false,
+    this.peerVolume = 1,
     this.connectedAt,
     this.endReason,
     this.reconnecting = false,
@@ -142,6 +148,21 @@ class CallSnapshot {
   final bool remoteRinging;
   final bool muted;
 
+  /// 自己的麦克风音量，0.0–1.0。
+  final double micVolume;
+
+  /// 自己这边给对方静音：听不到对方，对方不知道。
+  final bool peerMuted;
+
+  /// 自己这边播放对方声音的音量，0.0–1.0。
+  final double peerVolume;
+
+  /// 对方现在听不到自己：闭麦，或麦克风音量调到了 0。
+  bool get micSilent => muted || micVolume == 0;
+
+  /// 自己现在听不到对方：给对方静音，或对方音量调到了 0。
+  bool get peerSilent => peerMuted || peerVolume == 0;
+
   /// 进入 [CallPhase.active] 的时刻。
   final DateTime? connectedAt;
 
@@ -150,6 +171,31 @@ class CallSnapshot {
 
   /// 仅 [CallPhase.active]：当前路径断了，正在换一条路重新连接。
   final bool reconnecting;
+
+  /// 同一通通话里改几项，其余不变。
+  CallSnapshot copyWith({
+    CallPhase? phase,
+    bool? remoteRinging,
+    bool? muted,
+    double? micVolume,
+    bool? peerMuted,
+    double? peerVolume,
+    DateTime? connectedAt,
+    bool? reconnecting,
+  }) => CallSnapshot(
+    phase: phase ?? this.phase,
+    contact: contact,
+    callId: callId,
+    isOutgoing: isOutgoing,
+    remoteRinging: remoteRinging ?? this.remoteRinging,
+    muted: muted ?? this.muted,
+    micVolume: micVolume ?? this.micVolume,
+    peerMuted: peerMuted ?? this.peerMuted,
+    peerVolume: peerVolume ?? this.peerVolume,
+    connectedAt: connectedAt ?? this.connectedAt,
+    endReason: endReason,
+    reconnecting: reconnecting ?? this.reconnecting,
+  );
 }
 
 class CallService {
@@ -189,6 +235,9 @@ class CallService {
 
   /// 等界面把刚发出的状态画出来。打开麦克风会占住平台线程，画完再去开。
   final Future<void> Function()? nextFrame;
+
+  /// 拖动麦克风音量时，停下这么久才发给对方。
+  static const _micVolumeDelay = Duration(milliseconds: 150);
 
   final _changesController = StreamController<CallSnapshot>.broadcast();
   final _transportSubscriptions = <StreamSubscription<dynamic>>[];
@@ -241,6 +290,13 @@ class CallService {
 
   /// 对方 offer / answer 是否已经应用到媒体；完成前对方的候选只能先存起来。
   bool _acceptDone = false;
+
+  /// 对方发来的麦克风音量，0.0–1.0，播放时乘上。
+  double _remoteMicVolume = 1;
+
+  /// 这通里调过自己的麦克风音量，接通和重连后要告诉对方。
+  bool _micVolumeTouched = false;
+  Timer? _micVolumeTimer;
 
   bool _disposed = false;
 
@@ -319,13 +375,7 @@ class CallService {
     _ringTimer?.cancel();
     _ringTimer = null;
 
-    _emit(CallSnapshot(
-      phase: CallPhase.connecting,
-      contact: contact,
-      callId: callId,
-      isOutgoing: false,
-      muted: _snapshot.muted,
-    ));
+    _emit(_snapshot.copyWith(phase: CallPhase.connecting));
     _startConnectTimer(callId);
 
     try {
@@ -383,27 +433,69 @@ class CallService {
 
   /// 静音或取消静音。没有通话时无效果。
   void setMuted(bool muted) {
-    if (_disposed) return;
-    final phase = _snapshot.phase;
-    if (phase != CallPhase.outgoing &&
-        phase != CallPhase.incoming &&
-        phase != CallPhase.connecting &&
-        phase != CallPhase.active) {
+    if (_disposed || !_hasCall) return;
+    _emit(_snapshot.copyWith(muted: muted));
+    _media?.setMuted(_snapshot.micSilent);
+  }
+
+  /// 调自己的麦克风音量，0.0–1.0，按整数百分比取整。没有通话时无效果。
+  ///
+  /// 桌面端的 WebRTC 调不了本端音轨的音量，所以告诉对方，由对方播放时乘上；
+  /// 调到 0 时和闭麦一样关掉本端音轨。
+  void setMicVolume(double volume) {
+    if (_disposed || !_hasCall) return;
+    final next = _wholePercent(volume);
+    if (next == _snapshot.micVolume) return;
+    _emit(_snapshot.copyWith(micVolume: next));
+    _media?.setMuted(_snapshot.micSilent);
+    _micVolumeTouched = true;
+    _micVolumeTimer?.cancel();
+    _micVolumeTimer = Timer(_micVolumeDelay, _sendMicVolume);
+  }
+
+  /// 给对方静音或取消，只影响自己这边。没有通话时无效果。
+  void setPeerMuted(bool muted) {
+    if (_disposed || !_hasCall) return;
+    _emit(_snapshot.copyWith(peerMuted: muted));
+    _applyRemoteVolume();
+  }
+
+  /// 调对方声音的音量，0.0–1.0，按整数百分比取整，只影响自己这边。没有通话时无效果。
+  void setPeerVolume(double volume) {
+    if (_disposed || !_hasCall) return;
+    final next = _wholePercent(volume);
+    if (next == _snapshot.peerVolume) return;
+    _emit(_snapshot.copyWith(peerVolume: next));
+    _applyRemoteVolume();
+  }
+
+  static double _wholePercent(double volume) =>
+      (volume.clamp(0.0, 1.0) * 100).round() / 100;
+
+  double get _remoteVolume =>
+      _snapshot.peerMuted ? 0 : _snapshot.peerVolume * _remoteMicVolume;
+
+  void _applyRemoteVolume() => _media?.setRemoteVolume(_remoteVolume);
+
+  /// 把麦克风音量告诉对方。没接通时不发，接通后会补发。
+  void _sendMicVolume() {
+    _micVolumeTimer?.cancel();
+    _micVolumeTimer = null;
+    final contact = _snapshot.contact;
+    if (!_micVolumeTouched ||
+        contact == null ||
+        _snapshot.phase != CallPhase.active) {
       return;
     }
+    final percent = (_snapshot.micVolume * 100).round();
+    unawaited(
+      _trySend(contact, CallSignal.volume(_snapshot.callId!, percent).encode()),
+    );
+  }
 
-    _emit(CallSnapshot(
-      phase: phase,
-      contact: _snapshot.contact,
-      callId: _snapshot.callId,
-      isOutgoing: _snapshot.isOutgoing,
-      remoteRinging: _snapshot.remoteRinging,
-      muted: muted,
-      connectedAt: _snapshot.connectedAt,
-      endReason: _snapshot.endReason,
-      reconnecting: _snapshot.reconnecting,
-    ));
-    _media?.setMuted(muted);
+  void _onVolume(CallSignal signal) {
+    _remoteMicVolume = signal.volume! / 100;
+    _applyRemoteVolume();
   }
 
   /// 界面看过结束原因后调用：ended → idle。其它状态无效果。
@@ -478,6 +570,10 @@ class CallService {
     _remoteCandidates.clear();
     _canSendCandidates = false;
     _acceptDone = false;
+    _remoteMicVolume = 1;
+    _micVolumeTouched = false;
+    _micVolumeTimer?.cancel();
+    _micVolumeTimer = null;
   }
 
   void _closeMedia() {
@@ -493,12 +589,13 @@ class CallService {
     unawaited(closing.whenComplete(() => _closingMedia.remove(closing)));
   }
 
-  /// 新建这通通话的媒体。静音可能在它建好之前就按了，这里补上。
+  /// 新建这通通话的媒体。静音和音量可能在它建好之前就调了，这里补上。
   CallMedia _openMedia(Contact contact, String callId) {
     final media = createMedia(contact);
     _media = media;
     _subscribeMedia(media, callId);
-    if (_snapshot.muted) media.setMuted(true);
+    if (_snapshot.micSilent) media.setMuted(true);
+    if (_remoteVolume != 1) media.setRemoteVolume(_remoteVolume);
     return media;
   }
 
@@ -522,6 +619,8 @@ class CallService {
     _connectTimer?.cancel();
     _connectTimer = null;
     _stopReconnectTimers();
+    _micVolumeTimer?.cancel();
+    _micVolumeTimer = null;
     _closeMedia();
 
     if (callId != null) _rememberEnded(callId);
@@ -633,6 +732,9 @@ class CallService {
       case CallSignal.kindRestart:
         _onRestartRequest();
         break;
+      case CallSignal.kindVolume:
+        _onVolume(signal);
+        break;
     }
   }
 
@@ -673,14 +775,7 @@ class CallService {
   void _onRinging() {
     if (_snapshot.phase != CallPhase.outgoing) return;
     if (_snapshot.remoteRinging) return;
-    _emit(CallSnapshot(
-      phase: CallPhase.outgoing,
-      contact: _snapshot.contact,
-      callId: _snapshot.callId,
-      isOutgoing: true,
-      remoteRinging: true,
-      muted: _snapshot.muted,
-    ));
+    _emit(_snapshot.copyWith(remoteRinging: true));
   }
 
   Future<void> _onAnswer(CallSignal signal) async {
@@ -693,12 +788,9 @@ class CallService {
     _ringTimer?.cancel();
     _ringTimer = null;
 
-    _emit(CallSnapshot(
+    _emit(_snapshot.copyWith(
       phase: CallPhase.connecting,
-      contact: _snapshot.contact,
-      callId: callId,
-      isOutgoing: true,
-      muted: _snapshot.muted,
+      remoteRinging: false,
     ));
     _startConnectTimer(callId);
 
@@ -773,14 +865,11 @@ class CallService {
       if (phase == CallPhase.connecting) {
         _connectTimer?.cancel();
         _connectTimer = null;
-        _emit(CallSnapshot(
+        _emit(_snapshot.copyWith(
           phase: CallPhase.active,
-          contact: _snapshot.contact,
-          callId: callId,
-          isOutgoing: _snapshot.isOutgoing,
-          muted: _snapshot.muted,
           connectedAt: DateTime.now(),
         ));
+        _sendMicVolume();
       } else if (phase == CallPhase.active) {
         _reconnected();
       }
@@ -807,15 +896,7 @@ class CallService {
 
   void _emitReconnecting(bool reconnecting) {
     if (_snapshot.reconnecting == reconnecting) return;
-    _emit(CallSnapshot(
-      phase: _snapshot.phase,
-      contact: _snapshot.contact,
-      callId: _snapshot.callId,
-      isOutgoing: _snapshot.isOutgoing,
-      muted: _snapshot.muted,
-      connectedAt: _snapshot.connectedAt,
-      reconnecting: reconnecting,
-    ));
+    _emit(_snapshot.copyWith(reconnecting: reconnecting));
   }
 
   /// 路径断了。[immediate] 为 false 时先等 [reconnectGrace] 看它能不能自己恢复。
@@ -861,6 +942,8 @@ class CallService {
     if (_reconnectTimer == null) return;
     _stopReconnectTimers();
     _emitReconnecting(false);
+    // 断线期间调的可能没送到
+    _sendMicVolume();
   }
 
   bool _isActiveCall(String callId) =>

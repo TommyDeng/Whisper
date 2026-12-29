@@ -53,6 +53,8 @@ class _StuckMedia implements CallMedia {
   @override
   void setMuted(bool value) {}
   @override
+  void setRemoteVolume(double value) {}
+  @override
   Future<void> close() async {}
 }
 
@@ -153,6 +155,8 @@ void main() {
           builder: (context, snapshot) => CallShell(
             calls: calls,
             snapshot: snapshot.data!,
+            micLevel: 0.5,
+            audioStats: const CallAudioStats(remoteLevel: 0.5),
             child: child!,
           ),
         ),
@@ -282,8 +286,12 @@ void main() {
     }
 
     // 桌面端用鼠标点：点在输入框外面默认会让它失焦。
-    Future<void> click(String label) async {
-      await tester.tap(find.text(label), kind: PointerDeviceKind.mouse);
+    Future<void> click(String label, {bool first = false}) async {
+      final target = find.text(label);
+      await tester.tap(
+        first ? target.first : target,
+        kind: PointerDeviceKind.mouse,
+      );
       await tester.pumpAndSettle();
     }
 
@@ -291,8 +299,21 @@ void main() {
     unchanged('来电');
     await click('接听');
     unchanged('接听');
-    await click('静音');
-    unchanged('静音');
+    await click('音量');
+    unchanged('打开音量');
+    await click('静音', first: true);
+    unchanged('闭麦');
+    await tester.drag(
+      find.byType(Slider).last,
+      const Offset(-60, 0),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pumpAndSettle();
+    unchanged('调对方音量');
+    expect(calls.snapshot.muted, isTrue);
+    expect(calls.snapshot.peerVolume, lessThan(1));
+    await click('音量');
+    unchanged('收起音量');
     await click('挂断');
     unchanged('挂断');
   }, variant: TargetPlatformVariant.desktop());
@@ -332,7 +353,7 @@ void main() {
     expect(find.text('正在接通…'), findsOneWidget);
 
     await tabTo('详情');
-    await tabTo('静音');
+    await tabTo('音量');
     await tabTo('挂断');
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
@@ -388,7 +409,9 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    final stats = find.text(const CallAudioStats().compactLabel);
+    final stats = find.text(
+      const CallAudioStats(remoteLevel: 0.5).compactLabel,
+    );
     await start();
     expect(stats, findsNothing);
     await tester.tap(find.text('详情'));
@@ -404,6 +427,146 @@ void main() {
     await tester.pumpAndSettle();
     await start();
     expect(stats, findsNothing);
+  });
+
+  group('音量面板', () {
+    final panel = find.byType(CallVolumePanel);
+
+    Future<void> open(WidgetTester tester) async {
+      await tester.tap(find.text('语音通话'));
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      await tester.tap(find.text('音量'));
+      await tester.pumpAndSettle();
+      expect(panel, findsOneWidget);
+    }
+
+    double level(WidgetTester tester, int index) =>
+        tester.widget<AudioLevelBar>(find.byType(AudioLevelBar).at(index)).level;
+
+    testWidgets('两行各自静音、调音量，电平跟着变；不推动聊天区', (tester) async {
+      await pumpApp(tester);
+      await tester.tap(find.text('语音通话'));
+      await tester.pumpAndSettle();
+      final chatTop = tester.getTopLeft(find.byType(_FakeChat));
+      await tester.tap(find.text('音量'));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(find.byType(_FakeChat)), chatTop);
+      expect(find.text('100%'), findsNWidgets(2));
+      expect((level(tester, 0), level(tester, 1)), (0.5, 0.5));
+
+      // 点滑块正中间是 50%；麦克风电平乘上音量，对方的电平本来就是调过之后的
+      await tester.tap(find.byType(Slider).first);
+      await tester.pumpAndSettle();
+      expect(calls.snapshot.micVolume, 0.5);
+      expect(calls.snapshot.peerVolume, 1);
+      expect(find.text('50%'), findsOneWidget);
+      expect((level(tester, 0), level(tester, 1)), (0.25, 0.5));
+
+      await tester.tap(find.text('静音').last);
+      await tester.pumpAndSettle();
+      expect(calls.snapshot.peerMuted, isTrue);
+      expect(calls.snapshot.muted, isFalse);
+      expect(level(tester, 1), 0);
+
+      await tester.tap(find.text('静音'));
+      await tester.pumpAndSettle();
+      expect(calls.snapshot.muted, isTrue);
+      expect(find.text('取消静音'), findsNWidgets(2));
+      expect(level(tester, 0), 0);
+      expect(panel, findsOneWidget);
+    });
+
+    testWidgets('再点“音量”、点别处、通话结束都收起；下一通是收起的', (tester) async {
+      await pumpApp(tester);
+      await open(tester);
+      await tester.tap(find.text('音量'));
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+
+      await tester.tap(find.text('音量'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(TextField));
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+
+      await tester.tap(find.text('音量'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('挂断'));
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      await open(tester);
+    });
+
+    testWidgets('键盘：音量 → 面板 → 挂断，方向键调音量，Esc 收起并还回焦点', (tester) async {
+      await pumpApp(tester);
+      final chat = tester.state<_FakeChatState>(find.byType(_FakeChat));
+      await tester.tap(find.text('语音通话'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(TextField));
+      await tester.pump();
+
+      Finder focused() {
+        final context = FocusManager.instance.primaryFocus!.context!;
+        return find.byElementPredicate((element) => element == context);
+      }
+
+      String where() {
+        if (chat.focus.hasFocus) return '输入框';
+        if (find
+            .ancestor(of: focused(), matching: find.byType(Slider))
+            .evaluate()
+            .isNotEmpty) {
+          return '滑块';
+        }
+        final text = find.descendant(of: focused(), matching: find.byType(Text));
+        return tester.widget<Text>(text.first).data!;
+      }
+
+      Future<void> press(LogicalKeyboardKey key) async {
+        await tester.sendKeyEvent(key);
+        await tester.pumpAndSettle();
+      }
+
+      for (var i = 0; i < 10 && where() != '音量'; i++) {
+        await press(LogicalKeyboardKey.tab);
+      }
+      await press(LogicalKeyboardKey.enter);
+      expect(panel, findsOneWidget);
+
+      final seen = <String>[];
+      for (var i = 0; i < 5; i++) {
+        await press(LogicalKeyboardKey.tab);
+        seen.add(where());
+      }
+      expect(seen, ['静音', '滑块', '静音', '滑块', '挂断']);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await press(LogicalKeyboardKey.tab);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      expect(where(), '滑块');
+      await press(LogicalKeyboardKey.arrowLeft);
+      expect(calls.snapshot.peerVolume, lessThan(1));
+      expect(calls.snapshot.micVolume, 1);
+
+      await press(LogicalKeyboardKey.escape);
+      expect(panel, findsNothing);
+      expect(where(), '输入框');
+    });
+
+    testWidgets('窗口最窄 480 时面板整个在窗口里', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(480, 560);
+      addTearDown(tester.view.reset);
+      await pumpApp(tester);
+      await open(tester);
+      final rect = tester.getRect(panel);
+      expect(rect.left, greaterThanOrEqualTo(0));
+      expect(rect.right, lessThanOrEqualTo(480));
+      expect(rect.top, greaterThanOrEqualTo(barHeight(tester) - 16));
+      expect(rect.bottom, lessThanOrEqualTo(560));
+      expect(tester.takeException(), isNull);
+    });
   });
 
   testWidgets('窗口最窄 480 时每种状态都放得下', (tester) async {
@@ -439,7 +602,6 @@ void main() {
                   calls: calls,
                   snapshot: snapshot,
                   path: IcePathType.zerotier,
-                  micLevel: 0.5,
                   showDetails: true,
                   onToggleDetails: () {},
                   audioStats: const CallAudioStats(

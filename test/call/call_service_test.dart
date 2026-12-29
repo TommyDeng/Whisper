@@ -69,6 +69,7 @@ class FakeMedia implements CallMedia {
 
   bool closed = false;
   bool muted = false;
+  double remoteVolume = 1;
 
   @override
   Future<String> createOffer() async {
@@ -130,6 +131,9 @@ class FakeMedia implements CallMedia {
     muted = value;
     log.add('setMuted:$value');
   }
+
+  @override
+  void setRemoteVolume(double value) => remoteVolume = value;
 
   @override
   Future<void> close() async {
@@ -712,6 +716,137 @@ void main() {
       await service.hangup();
       await service.start(bob);
       expect(service.snapshot.muted, isFalse);
+    });
+
+    /// 呼出并接通，返回 callId。
+    Future<String> connect() async {
+      final callId = await call();
+      transport.receive(bob, CallSignal.answer(callId, 'remote-answer'));
+      await phase(CallPhase.connecting);
+      medias.last.emitState(CallMediaState.connected);
+      await phase(CallPhase.active);
+      return callId;
+    }
+
+    List<int?> sentVolumes() => [
+      for (final message in transport.sent)
+        if (message.signal.kind == CallSignal.kindVolume) message.signal.volume,
+    ];
+
+    test('对方音量和给对方静音只改本机播放，不发信令；取消静音回到原来的音量', () async {
+      await connect();
+      service.setPeerVolume(0.4);
+      expect(service.snapshot.peerVolume, 0.4);
+      expect(medias.single.remoteVolume, 0.4);
+      service.setPeerMuted(true);
+      expect(medias.single.remoteVolume, 0);
+      service.setPeerMuted(false);
+      expect(medias.single.remoteVolume, 0.4);
+      expect(medias.single.muted, isFalse);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(sentVolumes(), isEmpty);
+    });
+
+    test('音量超出 0–100% 时夹住，按整数百分比取整', () async {
+      await connect();
+      service.setPeerVolume(3);
+      expect(service.snapshot.peerVolume, 1);
+      service.setPeerVolume(-1);
+      expect(service.snapshot.peerVolume, 0);
+      service.setMicVolume(0.3349);
+      expect(service.snapshot.micVolume, 0.33);
+    });
+
+    test('拖动麦克风音量：停下后只发最后的值', () async {
+      await connect();
+      for (final volume in [0.9, 0.7, 0.5]) {
+        service.setMicVolume(volume);
+      }
+      expect(sentVolumes(), isEmpty);
+      await _until(() => sentVolumes().isNotEmpty, what: '发出 volume');
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(sentVolumes(), [50]);
+      expect(medias.single.muted, isFalse);
+    });
+
+    test('麦克风音量为 0 或闭麦时关掉本端音轨，两个都放开才打开', () async {
+      await connect();
+      service.setMicVolume(0);
+      expect(medias.single.muted, isTrue);
+      service.setMuted(true);
+      service.setMicVolume(0.5);
+      expect(medias.single.muted, isTrue);
+      service.setMuted(false);
+      expect(medias.single.muted, isFalse);
+    });
+
+    test('接通前调的麦克风音量，接通时才发；没调过就不发', () async {
+      final callId = await call();
+      service.setMicVolume(0.6);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(sentVolumes(), isEmpty);
+      transport.receive(bob, CallSignal.answer(callId, 'remote-answer'));
+      await phase(CallPhase.connecting);
+      medias.single.emitState(CallMediaState.connected);
+      await phase(CallPhase.active);
+      expect(service.snapshot.micVolume, 0.6);
+      expect(sentVolumes(), [60]);
+
+      await service.hangup();
+      transport.sent.clear();
+      await connect();
+      expect(sentVolumes(), isEmpty);
+    });
+
+    test('重连成功后补发麦克风音量，音量设置保留', () async {
+      await connect();
+      service.setMicVolume(0.5);
+      service.setPeerVolume(0.4);
+      service.setPeerMuted(true);
+      await _until(() => sentVolumes().length == 1, what: '发出 volume');
+      medias.single.emitState(CallMediaState.disconnected);
+      await _until(() => service.snapshot.reconnecting, what: '重连中');
+      medias.single.emitState(CallMediaState.connected);
+      await _until(() => !service.snapshot.reconnecting, what: '重连成功');
+      expect(sentVolumes(), [50, 50]);
+      expect(service.snapshot.micVolume, 0.5);
+      expect(service.snapshot.peerVolume, 0.4);
+      expect(service.snapshot.peerMuted, isTrue);
+    });
+
+    test('对方发来的麦克风音量和自己调的相乘；别的通话的忽略', () async {
+      final callId = await connect();
+      service.setPeerVolume(0.5);
+      transport.receive(bob, CallSignal.volume(callId, 50));
+      await _until(() => medias.single.remoteVolume == 0.25, what: '相乘');
+      expect(service.snapshot.peerVolume, 0.5);
+
+      transport.receive(bob, const CallSignal.volume('other', 0));
+      transport.receive(carol, CallSignal.volume(callId, 0));
+      await _settle();
+      expect(medias.single.remoteVolume, 0.25);
+
+      service.setPeerMuted(true);
+      transport.receive(bob, CallSignal.volume(callId, 100));
+      await _settle();
+      expect(medias.single.remoteVolume, 0);
+    });
+
+    test('下一通的音量和静音都从头开始，也不带上一通对方的麦克风音量', () async {
+      final callId = await connect();
+      service.setMicVolume(0);
+      service.setPeerVolume(0.5);
+      service.setPeerMuted(true);
+      transport.receive(bob, CallSignal.volume(callId, 20));
+      await _settle();
+      await service.hangup();
+
+      await connect();
+      expect(service.snapshot.micVolume, 1);
+      expect(service.snapshot.peerVolume, 1);
+      expect(service.snapshot.peerMuted, isFalse);
+      expect(medias.last.muted, isFalse);
+      expect(medias.last.remoteVolume, 1);
     });
 
     test('dismiss：ended → idle', () async {

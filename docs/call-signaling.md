@@ -17,10 +17,11 @@
 {"k":"reoffer","call":"<callId>","sdp":"<SDP offer>","seq":1}
 {"k":"reanswer","call":"<callId>","sdp":"<SDP answer>","seq":1}
 {"k":"restart","call":"<callId>"}
+{"k":"volume","call":"<callId>","vol":50}
 ```
 
 - `k`：种类，取值 `offer`、`answer`、`candidate`、`ringing`、`end`，以及通话中重连用的
-  `reoffer`、`reanswer`、`restart`（见“通话中重连”）。
+  `reoffer`、`reanswer`、`restart`（见“通话中重连”）和调麦克风音量的 `volume`（见“音量”）。
 - `call`：通话 ID，由主叫用 `MessageCodec.newMessageId()` 生成，最长 64 个字符。
 - `sdp`：仅 `offer` / `answer` / `reoffer` / `reanswer`，最长 20000 个字符。
 - `seq`：仅 `reoffer` / `reanswer`，1 到 1000000 的整数；`reanswer` 原样带回它应答的那个
@@ -29,6 +30,7 @@
   `line` 可选且在 0 到 1024 之间。
 - `reason`：仅 `end`，取值 `hangup`（挂断/取消）、`reject`（拒接）、`busy`（占线）、`failed`（媒体错误）；
   接收方遇到不认识的 `reason` 时按对方挂断处理。
+- `vol`：仅 `volume`，0 到 100 的整数，发送方的麦克风音量百分比。
 
 格式不对、种类不认识、字段超长时 `CallSignal.decode` 返回 `null`，接收方直接忽略。
 
@@ -124,6 +126,20 @@
 
 旧版本客户端不认识这三种信令，会直接忽略；和旧版本通话时路径断了，结果和以前一样是超时后
 以 `failed` 结束。
+
+## 音量
+
+两个音量都是 0–100%，默认 100%；音量和静音都只管这一通，不保存，下一通重新开始。
+
+- 对方音量、给对方静音：只在本机生效，不告诉对方。
+- 麦克风音量：flutter_webrtc 桌面端对本端音轨调 `setVolume` 不起作用（`LocalAudioSource` 没有实现），
+  所以把百分比用 `volume` 发给对方，由对方播放时乘上。
+- 实际播放音量 = 给对方静音时为 0，否则是“对方音量 × 对方发来的麦克风音量”。
+- 自己闭麦或麦克风音量为 0% 时关掉本端音轨，不依赖对方配合。
+- `volume` 只在 `active` 时发：拖动停下 150 ms 后发最后的值；这通调过麦克风音量的，进入 `active` 和
+  重连成功时各补发一次。收到的一方在通话的任何阶段都接受。
+- 旧版本（1.1.0 及以前）不认识 `volume`，会忽略：调 1–99% 没有效果，0% 仍然有效。
+- `volume` 不确认、不重发：恰好在对方掉线时调的，要等音频重连成功或下次再调才会生效。
 
 ## 超时、占线与防重放
 

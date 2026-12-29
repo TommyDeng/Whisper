@@ -27,7 +27,15 @@ class CallCandidate {
 }
 
 class CallSignal {
-  const CallSignal._(this.kind, this.callId, {this.sdp, this.candidate, this.reason, this.seq});
+  const CallSignal._(
+    this.kind,
+    this.callId, {
+    this.sdp,
+    this.candidate,
+    this.reason,
+    this.seq,
+    this.volume,
+  });
 
   /// 发起呼叫，带 SDP offer。
   const CallSignal.offer(String callId, String sdp) : this._(kindOffer, callId, sdp: sdp);
@@ -56,6 +64,10 @@ class CallSignal {
   /// 通话中重连：被叫请主叫发一个 [CallSignal.reoffer]。
   const CallSignal.restart(String callId) : this._(kindRestart, callId);
 
+  /// 自己的麦克风音量，[volume] 是 0–100 的百分比，由对方播放时乘上。
+  const CallSignal.volume(String callId, int volume)
+      : this._(kindVolume, callId, volume: volume);
+
   static const String kindOffer = 'offer';
   static const String kindAnswer = 'answer';
   static const String kindCandidate = 'candidate';
@@ -64,6 +76,7 @@ class CallSignal {
   static const String kindReoffer = 'reoffer';
   static const String kindReanswer = 'reanswer';
   static const String kindRestart = 'restart';
+  static const String kindVolume = 'volume';
 
   /// 挂断（包括主叫在对方接听前取消）。
   static const String reasonHangup = 'hangup';
@@ -99,6 +112,9 @@ class CallSignal {
   /// 仅 reoffer / reanswer。
   final int? seq;
 
+  /// 仅 volume。
+  final int? volume;
+
   String encode() => jsonEncode({
         'k': kind,
         'call': callId,
@@ -108,6 +124,7 @@ class CallSignal {
         if (candidate?.sdpMLineIndex != null) 'line': candidate!.sdpMLineIndex,
         if (reason != null) 'reason': reason,
         if (seq != null) 'seq': seq,
+        if (volume != null) 'vol': volume,
       });
 
   /// 解析对方发来的信令。格式不对、种类不认识、字段超长时返回 null（调用方忽略）。
@@ -137,6 +154,10 @@ class CallSignal {
         return CallSignal._(kind as String, callId, sdp: sdp, seq: seq);
       case kindRestart:
         return CallSignal.restart(callId);
+      case kindVolume:
+        final volume = json['vol'];
+        if (volume is! int || volume < 0 || volume > 100) return null;
+        return CallSignal.volume(callId, volume);
       case kindCandidate:
         final line = json['cand'];
         final mid = json['mid'];
