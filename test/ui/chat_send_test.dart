@@ -152,6 +152,19 @@ void main() {
     );
   }
 
+  /// 等界面发起的读库都做完。
+  ///
+  /// 前一次还没读完时，后一次会排队等锁，sqflite 为此开一个 10 秒的警告计时器。
+  /// 测试在这时结束，就会因为“还有计时器”失败。锁先到先得，排在最后的这次读完了，
+  /// 前面的也都读完了。
+  Future<void> databaseIdle(WidgetTester tester) async {
+    var done = false;
+    unawaited(
+      LocalDatabase.getFilePaths(bob.sessionId).then((_) => done = true),
+    );
+    await pumpUntil(tester, () => done, what: '读库做完');
+  }
+
   String typed(WidgetTester tester) =>
       tester.widget<TextField>(find.byType(TextField)).controller!.text;
 
@@ -686,6 +699,7 @@ void main() {
       );
       expect(files.uploads(bob.sessionId), isEmpty);
       expect(files.queue.waiting(bob.sessionId), isEmpty);
+      await databaseIdle(tester);
     });
 
     testWidgets('打开所在位置、安全码：连点三次只执行一次', (tester) async {
